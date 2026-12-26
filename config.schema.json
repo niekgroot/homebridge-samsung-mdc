@@ -1,0 +1,311 @@
+{
+  "pluginAlias": "SamsungMDC",
+  "pluginType": "platform",
+  "singular": true,
+  "headerDisplay": "Controls Samsung displays over MDC (TCP port 1515). Turn on MDC over the network and Network Standby on the display, so it can be turned on. Each display is a separate television accessory: add it in the Home app with **Add Accessory**, using the bridge's setup code.",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "name": {
+        "title": "Platform name",
+        "type": "string",
+        "default": "Samsung MDC",
+        "description": "Used as the log prefix."
+      },
+      "displays": {
+        "title": "Displays",
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "title": "Name",
+              "type": "string",
+              "required": true,
+              "placeholder": "Meeting Room Display"
+            },
+            "host": {
+              "title": "IP address or hostname",
+              "type": "string",
+              "required": true,
+              "format": "hostname"
+            },
+            "port": {
+              "title": "MDC port",
+              "type": "integer",
+              "default": 1515,
+              "minimum": 1,
+              "maximum": 65535
+            },
+            "displayId": {
+              "title": "Display ID",
+              "type": "integer",
+              "default": 0,
+              "minimum": 0,
+              "maximum": 254,
+              "description": "The ID set on the display (often 0 or 1)."
+            },
+            "pin": {
+              "title": "Secured Protocol PIN",
+              "type": "string",
+              "pattern": "^[0-9]{1,4}$",
+              "description": "Only for displays with the Secured Protocol turned on (MDC over TLS). Leave empty otherwise."
+            },
+            "model": {
+              "title": "Model",
+              "type": "string",
+              "description": "Shown in HomeKit. Leave empty to use the model the display reports."
+            },
+            "pollInterval": {
+              "title": "Status poll interval (seconds)",
+              "type": "integer",
+              "default": 10,
+              "minimum": 2,
+              "maximum": 300
+            },
+            "timeout": {
+              "title": "Response timeout (seconds)",
+              "type": "integer",
+              "default": 5,
+              "minimum": 1,
+              "maximum": 30
+            },
+            "inputs": {
+              "title": "Inputs",
+              "type": "array",
+              "description": "The inputs to show in HomeKit. Without any, HDMI 1 and HDMI 2 are shown.",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "title": "Name",
+                    "type": "string",
+                    "required": true
+                  },
+                  "source": {
+                    "title": "Source",
+                    "type": "string",
+                    "required": true,
+                    "default": "HDMI1",
+                    "oneOf": [
+                      {
+                        "title": "HDMI 1",
+                        "enum": [
+                          "HDMI1"
+                        ]
+                      },
+                      {
+                        "title": "HDMI 2",
+                        "enum": [
+                          "HDMI2"
+                        ]
+                      },
+                      {
+                        "title": "HDMI 3",
+                        "enum": [
+                          "HDMI3"
+                        ]
+                      },
+                      {
+                        "title": "HDMI 4",
+                        "enum": [
+                          "HDMI4"
+                        ]
+                      },
+                      {
+                        "title": "DisplayPort 1",
+                        "enum": [
+                          "DISPLAY_PORT_1"
+                        ]
+                      },
+                      {
+                        "title": "DisplayPort 2",
+                        "enum": [
+                          "DISPLAY_PORT_2"
+                        ]
+                      },
+                      {
+                        "title": "DisplayPort 3",
+                        "enum": [
+                          "DISPLAY_PORT_3"
+                        ]
+                      },
+                      {
+                        "title": "DVI",
+                        "enum": [
+                          "DVI"
+                        ]
+                      },
+                      {
+                        "title": "PC (VGA)",
+                        "enum": [
+                          "PC"
+                        ]
+                      },
+                      {
+                        "title": "HDBaseT",
+                        "enum": [
+                          "HD_BASE_T"
+                        ]
+                      },
+                      {
+                        "title": "MagicInfo",
+                        "enum": [
+                          "MAGIC_INFO"
+                        ]
+                      },
+                      {
+                        "title": "URL Launcher",
+                        "enum": [
+                          "URL_LAUNCHER"
+                        ]
+                      },
+                      {
+                        "title": "Web Browser",
+                        "enum": [
+                          "WEB_BROWSER"
+                        ]
+                      },
+                      {
+                        "title": "Screen Mirroring",
+                        "enum": [
+                          "WIDI_SCREEN_MIRRORING"
+                        ]
+                      },
+                      {
+                        "title": "Internal USB",
+                        "enum": [
+                          "INTERNAL_USB"
+                        ]
+                      },
+                      {
+                        "title": "Plug In Module",
+                        "enum": [
+                          "PLUG_IN_MODE"
+                        ]
+                      },
+                      {
+                        "title": "OCM",
+                        "enum": [
+                          "OCM"
+                        ]
+                      },
+                      {
+                        "title": "TV (DTV)",
+                        "enum": [
+                          "TV_DTV"
+                        ]
+                      },
+                      {
+                        "title": "Component",
+                        "enum": [
+                          "COMPONENT"
+                        ]
+                      },
+                      {
+                        "title": "AV",
+                        "enum": [
+                          "AV"
+                        ]
+                      },
+                      {
+                        "title": "AV 2",
+                        "enum": [
+                          "AV2"
+                        ]
+                      },
+                      {
+                        "title": "S-Video",
+                        "enum": [
+                          "S_VIDEO"
+                        ]
+                      },
+                      {
+                        "title": "SCART 1",
+                        "enum": [
+                          "SCART1"
+                        ]
+                      },
+                      {
+                        "title": "BNC",
+                        "enum": [
+                          "BNC"
+                        ]
+                      },
+                      {
+                        "title": "MagicInfo S (media)",
+                        "enum": [
+                          "MEDIA_MAGIC_INFO_S"
+                        ]
+                      },
+                      {
+                        "title": "IWB",
+                        "enum": [
+                          "IWB"
+                        ]
+                      },
+                      {
+                        "title": "Remote Workspace",
+                        "enum": [
+                          "REMOTE_WORKSPACE"
+                        ]
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "layout": [
+    "name",
+    {
+      "key": "displays",
+      "type": "array",
+      "orderable": false,
+      "buttonText": "Add display",
+      "items": [
+        "displays[].name",
+        "displays[].host",
+        {
+          "type": "flex",
+          "flex-flow": "row wrap",
+          "items": [
+            "displays[].port",
+            "displays[].displayId",
+            "displays[].pin"
+          ]
+        },
+        {
+          "key": "displays[].inputs",
+          "type": "array",
+          "orderable": true,
+          "buttonText": "Add input",
+          "items": [
+            {
+              "type": "flex",
+              "flex-flow": "row wrap",
+              "items": [
+                "displays[].inputs[].name",
+                "displays[].inputs[].source"
+              ]
+            }
+          ]
+        },
+        {
+          "type": "fieldset",
+          "title": "Advanced",
+          "expandable": true,
+          "items": [
+            "displays[].model",
+            "displays[].pollInterval",
+            "displays[].timeout"
+          ]
+        }
+      ]
+    }
+  ]
+}

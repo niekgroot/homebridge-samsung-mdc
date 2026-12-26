@@ -1,0 +1,418 @@
+// A Samsung display as a HomeKit television: power, input sources, and a
+// television speaker with volume and mute. The display is polled for its
+// status; get handlers answer from the last status, so the Home app never waits
+// on the display.
+
+const fs = require('fs');
+const path = require('path');
+const { MDC, INPUT_SOURCES, KEYS } = require('./MDC.js');
+
+const DEFAULT_INPUTS = [
+    { name: 'HDMI 1', source: 'HDMI1' },
+    { name: 'HDMI 2', source: 'HDMI2' }
+];
+
+// After a change made from HomeKit, a poll that still reports the old value is
+// ignored for this long, as the display may take a while to apply it. A
+// display that is turning on can take several seconds.
+const HOLD_MS = { power: 20000, input: 10000, volume: 5000, mute: 5000 };
+
+// Retries for selecting an input while the display is still turning on
+const INPUT_RETRIES = 8;
+const INPUT_RETRY_DELAY_MS = 2500;
+
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+class SamsungTelevision {
+    constructor(platform, accessory, config) {
+        this.platform = platform;
+        this.accessory = accessory;
+        this.config = config;
+        this.log = platform.log;
+        this.Service = platform.api.hap.Service;
+        this.Characteristic = platform.api.hap.Characteristic;
+        this.label = config.name;
+
+        this.mdc = new MDC({
+            host: config.host,
+            port: config.port || 1515,
+            displayId: config.displayId ?? 0,
+            pin: config.pin,
+            timeout: (config.timeout || 5) * 1000,
+            log: this.log
+        });
+        this.pollInterval = Math.max(2, config.pollInterval || 10) * 1000;
+
+        // What the display last reported; known once it has answered once
+        this.state = { known: false, reachable: undefined, power: false, volume: null, mute: null, input: null };
+        this.hold = {};
+        this.inputSelection = 0; // to abandon an older input retry loop
+        this.playing = false; // for Play/Pause, as MDC has separate keys
+
+        this.storageFile = path.join(platform.api.user.storagePath(), 'samsung-mdc',
+            `${config.host.replace(/[^A-Za-z0-9.-]/g, '_')}-${config.port || 1515}-${config.displayId ?? 0}.json`);
+        this.stored = this.loadStored();
+
+        this.inputs = this.configuredInputs();
+        this.setUpServices();
+        this.poll();
+    }
+
+    // --- Services ---
+
+    setUpServices() {
+        const C = this.Characteristic;
+
+        this.accessory.getService(this.Service.AccessoryInformation)
+            .setCharacteristic(C.Manufacturer, 'Samsung')
+            .setCharacteristic(C.Model, this.config.model || 'Display')
+            .setCharacteristic(C.SerialNumber, `${this.config.host}#${this.config.displayId ?? 0}`);
+
+        this.tv = this.accessory.addService(this.Service.Television, this.config.name);
+        this.tv.setCharacteristic(C.ConfiguredName, this.stored.name || this.config.name);
+        this.tv.getCharacteristic(C.ConfiguredName)
+            .onSet(value => this.store(stored => { stored.name = value; }));
+        this.tv.setCharacteristic(C.SleepDiscoveryMode, C.SleepDiscoveryMode.ALWAYS_DISCOVERABLE);
+
+        this.tv.getCharacteristic(C.Active)
+            .onGet(() => this.state.power ? C.Active.ACTIVE : C.Active.INACTIVE)
+            .onSet(value => this.setPower(value === C.Active.ACTIVE));
+
+        this.tv.getCharacteristic(C.ActiveIdentifier)
+            .onGet(() => this.activeIdentifier())
+            .onSet(value => this.selectInput(value));
+
+        this.tv.getCharacteristic(C.RemoteKey)
+            .onSet(value => this.remoteKey(value));
+
+        // "View TV Settings" in the Home app opens the display's menu
+        this.tv.getCharacteristic(C.PowerModeSelection)
+            .onSet(() => this.sendKey(KEYS.MENU, 'Menu'));
+
+        this.speaker = this.accessory.addService(this.Service.TelevisionSpeaker, `${this.config.name} Speaker`);
+        this.speaker
+            .setCharacteristic(C.Active, C.Active.ACTIVE)
+            .setCharacteristic(C.VolumeControlType, C.VolumeControlType.ABSOLUTE);
+        this.speaker.getCharacteristic(C.Mute)
+            .onGet(() => Boolean(this.state.mute))
+            .onSet(value => this.setMute(value));
+        this.speaker.getCharacteristic(C.Volume)
+            .onGet(() => this.state.volume ?? 0)
+            .onSet(value => this.setVolume(value));
+        // The volume buttons of the Remote in Control Center
+        this.speaker.getCharacteristic(C.VolumeSelector)
+            .onSet(value => this.volumeStep(value === C.VolumeSelector.INCREMENT));
+        this.tv.addLinkedService(this.speaker);
+
+        for (const input of this.inputs) {
+            const stored = this.stored.inputs[input.source] || {};
+            const visibility = stored.hidden ? C.CurrentVisibilityState.HIDDEN : C.CurrentVisibilityState.SHOWN;
+            const service = this.accessory.addService(this.Service.InputSource, input.name, `input-${input.source}`);
+            service
+                .setCharacteristic(C.Identifier, input.source)
+                .setCharacteristic(C.ConfiguredName, stored.name || input.name)
+                .setCharacteristic(C.IsConfigured, C.IsConfigured.CONFIGURED)
+                .setCharacteristic(C.InputSourceType, input.type)
+                .setCharacteristic(C.CurrentVisibilityState, visibility)
+                .setCharacteristic(C.TargetVisibilityState, visibility);
+            service.getCharacteristic(C.ConfiguredName)
+                .onSet(value => this.storeInput(input.source, { name: value }));
+            service.getCharacteristic(C.TargetVisibilityState)
+                .onSet(value => {
+                    const hidden = value === C.TargetVisibilityState.HIDDEN;
+                    service.updateCharacteristic(C.CurrentVisibilityState,
+                        hidden ? C.CurrentVisibilityState.HIDDEN : C.CurrentVisibilityState.SHOWN);
+                    this.storeInput(input.source, { hidden });
+                });
+            this.tv.addLinkedService(service);
+        }
+    }
+
+    // The inputs from the configuration, by MDC source code; the defaults if
+    // there are none. A source given more than once is used once.
+    configuredInputs() {
+        const configured = Array.isArray(this.config.inputs) && this.config.inputs.length
+            ? this.config.inputs : DEFAULT_INPUTS;
+        const inputs = [];
+        for (const { name, source } of configured) {
+            const code = typeof source === 'number' ? source : INPUT_SOURCES[String(source).toUpperCase()];
+            if (code === undefined) {
+                this.log.warn(`${this.label}: unknown input source "${source}", left out`);
+                continue;
+            }
+            if (inputs.some(input => input.source === code)) {
+                this.log.warn(`${this.label}: input source "${source}" is configured more than once, used once`);
+                continue;
+            }
+            inputs.push({ name: name || String(source), source: code, type: this.inputSourceType(code) });
+        }
+        return inputs;
+    }
+
+    inputSourceType(code) {
+        const T = this.Characteristic.InputSourceType;
+        const name = Object.keys(INPUT_SOURCES).find(key => INPUT_SOURCES[key] === code) || '';
+        if (name.startsWith('HDMI') || name === 'HD_BASE_T') return T.HDMI;
+        if (name === 'DVI') return T.DVI;
+        if (name === 'COMPONENT') return T.COMPONENT_VIDEO;
+        if (name === 'S_VIDEO') return T.S_VIDEO;
+        if (name.startsWith('AV') || name === 'SCART1' || name === 'BNC') return T.COMPOSITE_VIDEO;
+        if (name === 'TV_DTV') return T.TUNER;
+        if (name === 'INTERNAL_USB') return T.USB;
+        if (name.includes('MAGIC_INFO') || ['URL_LAUNCHER', 'WEB_BROWSER', 'REMOTE_WORKSPACE', 'IWB'].includes(name)) {
+            return T.APPLICATION;
+        }
+        return T.OTHER;
+    }
+
+    // The current input, or the first input if the display reports none yet
+    activeIdentifier() {
+        return this.state.input ?? this.inputs[0]?.source ?? 0;
+    }
+
+    stop() {
+        this.stopped = true;
+        clearTimeout(this.pollTimer);
+        this.mdc.close();
+    }
+
+    // --- Polling ---
+
+    async poll() {
+        clearTimeout(this.pollTimer);
+        try {
+            const status = await this.mdc.getStatus();
+            if (this.state.reachable !== true) {
+                this.log.info(`${this.label}: connected to ${this.config.host}`);
+                this.readInformation();
+            }
+            this.state.reachable = true;
+            this.state.known = true;
+            this.apply(status);
+        } catch (error) {
+            // A display that is off without Network Standby does not answer
+            // at all, so an unreachable display is shown as off.
+            if (this.state.reachable !== false) {
+                this.log.warn(`${this.label}: no status from ${this.config.host} (${error.message}), shown as off`);
+            }
+            this.state.reachable = false;
+            this.state.power = false;
+            this.update();
+        }
+        if (!this.stopped) this.pollTimer = setTimeout(() => this.poll(), this.pollInterval);
+    }
+
+    // Poll again soon, to show a change the display makes after a command
+    pollSoon(ms = 2000) {
+        if (this.stopped) return;
+        clearTimeout(this.pollTimer);
+        this.pollTimer = setTimeout(() => this.poll(), ms);
+    }
+
+    apply(status) {
+        const now = Date.now();
+        for (const key of ['power', 'volume', 'mute', 'input']) {
+            if (status[key] === null || status[key] === undefined) continue;
+            // While a HomeKit change is being applied, keep showing it
+            if (this.hold[key] > now && status[key] !== this.state[key]) continue;
+            delete this.hold[key];
+            if (key === 'input' && status.input !== this.state.input && status.input !== 0 &&
+                !this.inputs.some(input => input.source === status.input)) {
+                this.log.info(`${this.label}: the display is on input 0x${status.input.toString(16)}, which is not configured`);
+            }
+            this.state[key] = status[key];
+        }
+        this.update();
+    }
+
+    update() {
+        const C = this.Characteristic;
+        this.tv.updateCharacteristic(C.Active, this.state.power ? C.Active.ACTIVE : C.Active.INACTIVE);
+        if (this.state.input) this.tv.updateCharacteristic(C.ActiveIdentifier, this.state.input);
+        if (this.state.volume !== null) this.speaker.updateCharacteristic(C.Volume, this.state.volume);
+        if (this.state.mute !== null) this.speaker.updateCharacteristic(C.Mute, this.state.mute);
+    }
+
+    // Model and serial number, once the display has answered
+    async readInformation() {
+        if (this.informationRead) return;
+        const C = this.Characteristic;
+        const info = this.accessory.getService(this.Service.AccessoryInformation);
+        try {
+            const model = await this.mdc.getModelName();
+            const serial = await this.mdc.getSerialNumber();
+            const software = await this.mdc.getSoftwareVersion().catch(() => '');
+            if (model && !this.config.model) info.updateCharacteristic(C.Model, model);
+            if (serial) info.updateCharacteristic(C.SerialNumber, serial);
+            this.informationRead = true;
+            this.log.info(`${this.label}: ${model || 'model unknown'}, serial ${serial || 'unknown'}` +
+                (software ? `, software ${software}` : ''));
+        } catch (error) {
+            this.log.debug(`${this.label}: could not read model and serial number: ${error.message}`);
+        }
+    }
+
+    // --- Commands from HomeKit ---
+
+    // Run a command; a failure is logged and shown in HomeKit as no response
+    async command(description, action) {
+        try {
+            return await action();
+        } catch (error) {
+            this.log.error(`${this.label}: ${description} failed: ${error.message}`);
+            const { HapStatusError, HAPStatus } = this.platform.api.hap;
+            throw new HapStatusError(HAPStatus.SERVICE_COMMUNICATION_FAILURE);
+        }
+    }
+
+    held(key, value) {
+        this.state[key] = value;
+        this.hold[key] = Date.now() + HOLD_MS[key];
+    }
+
+    async setPower(on) {
+        this.log.info(`${this.label}: turning ${on ? 'on' : 'off'}`);
+        if (on) {
+            await this.command('turning on', () => this.powerOn());
+        } else {
+            await this.command('turning off', () => this.mdc.setPower(false));
+            this.held('power', false);
+        }
+        this.pollSoon(on ? 4000 : 2000);
+    }
+
+    // Turn on, once: HomeKit may set Active and ActiveIdentifier together
+    powerOn() {
+        if (!this.poweringOn) {
+            this.poweringOn = this.mdc.setPower(true)
+                .then(() => this.held('power', true))
+                .finally(() => { this.poweringOn = undefined; });
+        }
+        return this.poweringOn;
+    }
+
+    async selectInput(source) {
+        const input = this.inputs.find(input => input.source === source);
+        const name = input ? input.name : `0x${source.toString(16)}`;
+        const selection = ++this.inputSelection;
+
+        if (this.state.power && !this.poweringOn) {
+            this.log.info(`${this.label}: selecting input ${name}`);
+            await this.command(`selecting input ${name}`, () => this.mdc.setInput(source));
+            this.held('input', source);
+            this.pollSoon();
+            return;
+        }
+
+        // Selecting an input of a display that is off turns it on first. It may
+        // refuse the input while it is starting, so this is retried in the
+        // background, and HomeKit shows the input meanwhile.
+        this.log.info(`${this.label}: turning on to select input ${name}`);
+        await this.command('turning on', () => this.powerOn());
+        this.held('input', source);
+        this.update();
+        (async () => {
+            for (let attempt = 1; attempt <= INPUT_RETRIES; attempt++) {
+                if (selection !== this.inputSelection) return;
+                try {
+                    await this.mdc.setInput(source);
+                    this.held('input', source);
+                    this.pollSoon();
+                    return;
+                } catch (error) {
+                    if (attempt === INPUT_RETRIES) {
+                        this.log.error(`${this.label}: selecting input ${name} failed: ${error.message}`);
+                        delete this.hold.input;
+                        this.pollSoon(0);
+                        return;
+                    }
+                    this.log.debug(`${this.label}: input ${name} not selected yet (${error.message}), retrying`);
+                    await delay(INPUT_RETRY_DELAY_MS);
+                }
+            }
+        })();
+    }
+
+    async setVolume(volume) {
+        this.log.info(`${this.label}: volume ${volume}`);
+        await this.command('setting the volume', () => this.mdc.setVolume(volume));
+        this.held('volume', volume);
+    }
+
+    async setMute(mute) {
+        this.log.info(`${this.label}: ${mute ? 'muting' : 'unmuting'}`);
+        await this.command(mute ? 'muting' : 'unmuting', () => this.mdc.setMute(mute));
+        this.held('mute', mute);
+    }
+
+    async volumeStep(up) {
+        this.log.debug(`${this.label}: volume ${up ? 'up' : 'down'}`);
+        await this.command(`volume ${up ? 'up' : 'down'}`, () => this.mdc.volumeStep(up));
+        // The display sets the new volume: show it at the next poll
+        delete this.hold.volume;
+        this.pollSoon(1000);
+    }
+
+    // Keys of the Remote in Control Center, sent as virtual remote keys
+    async remoteKey(value) {
+        const K = this.Characteristic.RemoteKey;
+        const keys = {
+            [K.ARROW_UP]: [KEYS.UP, 'Up'],
+            [K.ARROW_DOWN]: [KEYS.DOWN, 'Down'],
+            [K.ARROW_LEFT]: [KEYS.LEFT, 'Left'],
+            [K.ARROW_RIGHT]: [KEYS.RIGHT, 'Right'],
+            [K.SELECT]: [KEYS.ENTER, 'Enter'],
+            [K.BACK]: [KEYS.RETURN, 'Return'],
+            [K.EXIT]: [KEYS.EXIT, 'Exit'],
+            [K.INFORMATION]: [KEYS.INFO, 'Info'],
+            [K.REWIND]: [KEYS.REWIND, 'Rewind'],
+            [K.FAST_FORWARD]: [KEYS.FAST_FORWARD, 'Fast forward']
+        };
+        if (value === K.PLAY_PAUSE) {
+            // MDC has separate Play and Pause keys: alternate between them
+            this.playing = !this.playing;
+            await this.sendKey(this.playing ? KEYS.PLAY : KEYS.PAUSE, this.playing ? 'Play' : 'Pause');
+            return;
+        }
+        const key = keys[value];
+        if (!key) {
+            this.log.debug(`${this.label}: remote key ${value} has no MDC equivalent`);
+            return;
+        }
+        await this.sendKey(...key);
+    }
+
+    async sendKey(key, name) {
+        this.log.debug(`${this.label}: remote key ${name}`);
+        await this.command(`remote key ${name}`, () => this.mdc.remoteKey(key));
+    }
+
+    // --- Names and visibility set in HomeKit, kept across restarts ---
+
+    loadStored() {
+        try {
+            const stored = JSON.parse(fs.readFileSync(this.storageFile, 'utf8'));
+            return { name: stored.name, inputs: stored.inputs || {} };
+        } catch {
+            return { inputs: {} };
+        }
+    }
+
+    store(change) {
+        change(this.stored);
+        try {
+            fs.mkdirSync(path.dirname(this.storageFile), { recursive: true });
+            fs.writeFileSync(this.storageFile, JSON.stringify(this.stored, null, 2));
+        } catch (error) {
+            this.log.warn(`${this.label}: could not save names and visibility: ${error.message}`);
+        }
+    }
+
+    storeInput(source, change) {
+        this.store(stored => {
+            stored.inputs[source] = { ...stored.inputs[source], ...change };
+        });
+    }
+}
+
+module.exports = { SamsungTelevision };

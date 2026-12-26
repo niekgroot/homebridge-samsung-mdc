@@ -1,0 +1,101 @@
+# homebridge-samsung-mdc
+
+## Homebridge plugin
+
+This plugin connects Homebridge to Samsung professional displays (signage, QM/QB/QH, Flip and similar) through Samsung MDC (Multiple Display Control) over the network. Each display appears in HomeKit as a television.
+
+With it, you can control the display from the Apple Home app, the Remote in Control Center, Siri and HomeKit automations:
+
+- Turn the display on and off.
+- Choose its input source.
+- Set its volume and mute it, and use the Remote's volume buttons.
+- Navigate its menus with the Remote (arrows, select, back, info, play/pause) and open its menu with **View TV Settings**.
+- See changes made on the display itself, with its remote, or by other MDC clients.
+
+The MDC framing and command codes are the same as [python-samsung-mdc](https://pypi.org/project/python-samsung-mdc/), so a display that works with `samsung-mdc` works with this plugin. [`mdc-cli.js`](#checking-the-connection) checks the connection with the plugin's own client.
+
+### Display setup
+
+On the display (menu names vary by model):
+
+- **MDC connection**: set to RJ45 (LAN), so MDC is accepted over the network on TCP port `1515`. A stable IP address for the display is recommended.
+- **Network Standby**: turn on. Without it the display does not answer over the network while it is off, so it can be turned off from HomeKit but not on again. The plugin shows a display that does not answer as off.
+- **Display ID**: note it (often `0` or `1`); it must match the plugin's **Display ID**.
+- **Secured Protocol**: if it is on (newer firmware), MDC runs over TLS and needs the display's PIN. Set the same PIN in the plugin. If it is off, leave the PIN empty.
+
+### Configuration
+
+Add **SamsungMDC** as a platform in Homebridge, and add a display for each Samsung display with its **name**, **IP address or hostname**, and its **inputs**. In the Homebridge config:
+
+```json
+{
+    "platform": "SamsungMDC",
+    "name": "Samsung MDC",
+    "displays": [
+        {
+            "name": "Meeting Room",
+            "host": "172.16.3.40",
+            "displayId": 0,
+            "inputs": [
+                { "name": "Apple TV", "source": "HDMI1" },
+                { "name": "Laptop", "source": "HDMI2" },
+                { "name": "Signage", "source": "MAGIC_INFO" }
+            ]
+        }
+    ]
+}
+```
+
+| Option | Default | |
+|---|---|---|
+| `name` | `Samsung <host>` | Name of the television in HomeKit. |
+| `host` | | IP address or hostname of the display. |
+| `port` | `1515` | MDC TCP port. |
+| `displayId` | `0` | The display's ID. |
+| `pin` | | Secured Protocol PIN (4 digits). Only for displays with the Secured Protocol on. |
+| `inputs` | HDMI 1, HDMI 2 | Inputs to show, each a `name` and a `source`. |
+| `model` | as reported | Model shown in HomeKit. |
+| `pollInterval` | `10` | Seconds between status polls (2–300). |
+| `timeout` | `5` | Seconds to wait for the display to connect or respond. |
+
+Sources use the names python-samsung-mdc uses: `HDMI1`–`HDMI4`, `DISPLAY_PORT_1`–`DISPLAY_PORT_3`, `DVI`, `PC`, `HD_BASE_T`, `MAGIC_INFO`, `MEDIA_MAGIC_INFO_S`, `URL_LAUNCHER`, `WEB_BROWSER`, `WIDI_SCREEN_MIRRORING`, `INTERNAL_USB`, `PLUG_IN_MODE`, `OCM`, `IWB`, `REMOTE_WORKSPACE`, `TV_DTV`, `COMPONENT`, `AV`, `AV2`, `S_VIDEO`, `SCART1`, `BNC`. Which ones a display has depends on its model; MDC cannot list them, so only configure the ones it has. A source the display refuses is logged as an error. The platform's `name` is used as the log prefix.
+
+### Adding the display to the Home app
+
+HomeKit shows only one television per bridge, so each display is published as a separate accessory and not through the bridge. After restarting Homebridge, add it in the Home app with **Add Accessory** → **More options…**, and enter the Homebridge bridge's setup code (also shown in the log). Do this once per display.
+
+The accessory's identity is its host, port and display ID: changing one of these makes it a new accessory, which has to be added again.
+
+### Accessories and controls
+
+- **Power** (Active) sends MDC power on or off. A display can take several seconds to turn on: HomeKit keeps showing it on meanwhile, and the next polls show the actual state.
+- **Inputs** are shown in the order configured. Choosing an input of a display that is off turns it on first, then selects the input, retrying while the display is still starting (up to about 20 seconds). The PC variants of HDMI sources, which the display reports for some content, are shown as their HDMI input; DVI video as DVI. An input the display reports that is not configured is logged, and HomeKit keeps showing the last configured one.
+- **Names and visibility** of the television and its inputs set in the Home app are kept across restarts, in `samsung-mdc/` in the Homebridge storage folder.
+- **Speaker**: volume (0–100) and mute. The Home app does not show volume; it is used by the Remote's volume buttons (one step up or down per press), Siri and automations. Displays without audio report none, and are not updated.
+- **Remote** keys are sent as MDC virtual remote keys: arrows, Select (Enter), Back (Return), Exit, Info, Rewind and Fast forward. MDC has separate Play and Pause keys, so Play/Pause alternates between them.
+- **View TV Settings** in the Home app opens the display's menu.
+
+The plugin polls the display's status (power, volume, mute and input in one MDC command) every `pollInterval` seconds, and soon after each change from HomeKit. Its connection is closed between commands, so other MDC clients (such as MagicInfo or `samsung-mdc`) can reach the display. A display that does not answer is shown as off; the log notes when it stops and starts answering.
+
+### Checking the connection
+
+`mdc-cli.js` sends single commands with the plugin's own MDC client, to check a display's settings before or alongside the plugin:
+
+```
+node mdc-cli.js 0@172.16.3.40 status
+node mdc-cli.js 0@172.16.3.40 info
+node mdc-cli.js --pin 1234 0@172.16.3.40 power on
+node mdc-cli.js 0@172.16.3.40 input HDMI2
+node mdc-cli.js 0@172.16.3.40 volume 25
+node mdc-cli.js --debug 0@172.16.3.40:1515 key MENU
+```
+
+The target is `DISPLAY_ID@HOST[:PORT]`, as for `samsung-mdc`. Commands: `status`, `info`, `power on|off`, `volume 0-100|up|down`, `mute on|off`, `input SOURCE`, `key KEY`. `--debug` shows the bytes sent and received.
+
+### Files
+
+- `index.js`: the platform; publishes a television accessory per configured display.
+- `televisionAccessory.js`: the television, speaker and input services, polling, and HomeKit handlers.
+- `MDC.js`: the MDC client (TCP, optional TLS with PIN, framing, commands).
+- `mdc-cli.js`: command-line connection check.
+- `config.schema.json`: settings for the Homebridge Config UI.
