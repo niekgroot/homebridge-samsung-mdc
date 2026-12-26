@@ -5,7 +5,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { MDC, INPUT_SOURCES, KEYS } = require('./MDC.js');
+const { MDC, MDCTimeoutError, INPUT_SOURCES, KEYS } = require('./MDC.js');
 
 const DEFAULT_INPUTS = [
     { name: 'HDMI 1', source: 'HDMI1' },
@@ -22,6 +22,11 @@ const HOLD_MS = { input: 10000, volume: 5000, mute: 5000 };
 const POWER_CONFIRM_MS = { on: 60000, off: 30000 };
 // How often the display is polled while it is turning on or off
 const POWER_POLL_MS = 2000;
+
+// An input the display did not reply to in time is shown until the display
+// reports it, or until this long has passed: a display can be slow to reply
+// while it switches inputs.
+const INPUT_CONFIRM_MS = 15000;
 
 // Retries for selecting an input while the display is still turning on
 const INPUT_RETRIES = 8;
@@ -53,6 +58,7 @@ class SamsungTelevision {
         this.state = { known: false, reachable: undefined, power: false, volume: null, mute: null, input: null };
         this.hold = {};
         this.powerTarget = undefined; // { on, since, until } while turning on or off from HomeKit
+        this.inputTarget = undefined; // { source, name, since, until } for an input not replied to in time
         this.inputSelection = 0; // to abandon an older input retry loop
         this.playing = false; // for Play/Pause, as MDC has separate keys
 
@@ -214,7 +220,8 @@ class SamsungTelevision {
             }
         }
         if (!this.stopped) {
-            this.pollTimer = setTimeout(() => this.poll(), this.powerTarget ? POWER_POLL_MS : this.pollInterval);
+            const waiting = this.powerTarget || this.inputTarget;
+            this.pollTimer = setTimeout(() => this.poll(), waiting ? POWER_POLL_MS : this.pollInterval);
         }
     }
 
@@ -264,6 +271,7 @@ class SamsungTelevision {
     apply(status) {
         const now = Date.now();
         this.applyPower(status.power);
+        if (!this.applyInputTarget(status.input)) delete status.input;
         for (const key of ['volume', 'mute', 'input']) {
             if (status[key] === null || status[key] === undefined) continue;
             // While a HomeKit change is being applied, keep showing it
@@ -276,6 +284,23 @@ class SamsungTelevision {
             this.state[key] = status[key];
         }
         this.update();
+    }
+
+    // Whether a status's input is to be shown: not while an input that was not
+    // replied to in time is still expected
+    applyInputTarget(input) {
+        const target = this.inputTarget;
+        if (!target) return true;
+        if (input === target.source) {
+            this.inputTarget = undefined;
+            this.log.debug(`${this.label}: input ${target.name} confirmed after ${((Date.now() - target.since) / 1000).toFixed(1)} seconds`);
+            return true;
+        }
+        if (Date.now() < target.until) return false;
+        this.inputTarget = undefined;
+        delete this.hold.input;
+        this.log.error(`${this.label}: the display did not switch to input ${target.name} within ${INPUT_CONFIRM_MS / 1000} seconds`);
+        return true;
     }
 
     update() {
@@ -348,12 +373,27 @@ class SamsungTelevision {
         const input = this.inputs.find(input => input.source === source);
         const name = input ? input.name : `0x${source.toString(16)}`;
         const selection = ++this.inputSelection;
+        this.inputTarget = undefined;
 
         const turningOn = Boolean(this.poweringOn) || (this.powerPending() && this.powerTarget.on);
         if (this.state.power && !turningOn) {
             this.log.info(`${this.label}: selecting input ${name}`);
-            await this.command(`selecting input ${name}`, () => this.mdc.setInput(source));
+            const replied = await this.command(`selecting input ${name}`, async () => {
+                try {
+                    await this.mdc.setInput(source);
+                    return true;
+                } catch (error) {
+                    // Sent, but not replied to in time: check by polling
+                    if (error instanceof MDCTimeoutError) return false;
+                    throw error;
+                }
+            });
             this.held('input', source);
+            if (!replied) {
+                const now = Date.now();
+                this.inputTarget = { source, name, since: now, until: now + INPUT_CONFIRM_MS };
+                this.log.info(`${this.label}: no reply to selecting input ${name} yet; checking that the display switches`);
+            }
             this.pollSoon();
             return;
         }

@@ -98,6 +98,9 @@ const NAK_ERRORS = {
 
 class MDCError extends Error {}
 
+// The display did not reply in time to a command that was sent
+class MDCTimeoutError extends MDCError {}
+
 class MDCNakError extends MDCError {
     constructor(cmd, code) {
         super(`Display refused command 0x${hex(cmd)}: ${NAK_ERRORS[code] ?? `error code 0x${hex(code)}`}`);
@@ -357,7 +360,7 @@ class MDC {
             }
             const timer = setTimeout(() => {
                 this.reader = undefined;
-                reject(new MDCError('Timed out waiting for the display to respond'));
+                reject(new MDCTimeoutError('Timed out waiting for the display to respond'));
             }, this.timeout);
             this.reader = { count, resolve, reject, timer };
             this.deliver();
@@ -395,4 +398,4 @@ class MDC {
     }
 }
 
-module.exports = { MDC, MDCError, MDCNakError, CMD, INPUT_SOURCES, KEYS, packRequest, checksum };
+module.exports = { MDC, MDCError, MDCNakError, MDCTimeoutError, CMD, INPUT_SOURCES, KEYS, packRequest, checksum };
