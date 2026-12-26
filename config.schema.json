@@ -2,6 +2,7 @@
   "pluginAlias": "SamsungMDC",
   "pluginType": "platform",
   "singular": true,
+  "customUi": true,
   "headerDisplay": "Controls Samsung displays over MDC (TCP port 1515). Turn on MDC over the network and Network Standby on the display, so it can be turned on. Each display is a separate television accessory: add it in the Home app with **Add Accessory**, using the bridge's setup code.",
   "schema": {
     "type": "object",

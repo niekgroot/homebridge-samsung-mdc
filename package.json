@@ -22,5 +22,7 @@
     "node": ">=18.0.0",
     "homebridge": ">=1.6.0"
   },
-  "dependencies": {}
+  "dependencies": {
+    "@homebridge/plugin-ui-utils": "^1.0.3"
+  }
 }

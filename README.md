@@ -25,7 +25,16 @@ On the display (menu names vary by model):
 
 ### Configuration
 
-Add **SamsungMDC** as a platform in Homebridge, and add a display for each Samsung display with its **name**, **IP address or hostname**, and its **inputs**. In the Homebridge config:
+Configure the plugin in the Homebridge Config UI. Its settings page has a card per display, with:
+
+- **Name**, **IP address or hostname**, **MDC port**, **Display ID** and **Secured Protocol PIN**.
+- **Test**, which reads the display's status, model, serial number and software version, and shows them or the error. It only reads: it never turns the display on or changes it. The page tests each display when it opens.
+- **Inputs**: a name and a source each, in the order HomeKit shows them. After a test, an input the display is on that is not listed yet can be added with one click.
+- **Advanced**: model, poll interval and response timeout.
+
+Notes below a display say what is wrong with it, such as a missing address, an invalid PIN, or a source chosen twice. A display without a name or address is not saved. Save with the settings window's Save button, then restart Homebridge for the plugin to use the changes. The page sets the platform's `name` (the log prefix) to `Samsung MDC` when it creates the platform entry.
+
+In the Homebridge config, the settings are stored as:
 
 ```json
 {
@@ -98,4 +107,5 @@ The target is `DISPLAY_ID@HOST[:PORT]`, as for `samsung-mdc`. Commands: `status`
 - `televisionAccessory.js`: the television, speaker and input services, polling, and HomeKit handlers.
 - `MDC.js`: the MDC client (TCP, optional TLS with PIN, framing, commands).
 - `mdc-cli.js`: command-line connection check.
-- `config.schema.json`: settings for the Homebridge Config UI.
+- `homebridge-ui/`: the settings page (`public/`) and its server (`server.js`), which runs the read-only test.
+- `config.schema.json`: the configuration schema, also the source list of the settings page.
