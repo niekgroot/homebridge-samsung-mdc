@@ -13,9 +13,15 @@ const DEFAULT_INPUTS = [
 ];
 
 // After a change made from HomeKit, a poll that still reports the old value is
-// ignored for this long, as the display may take a while to apply it. A
-// display that is turning on can take several seconds.
-const HOLD_MS = { power: 20000, input: 10000, volume: 5000, mute: 5000 };
+// ignored for this long, as the display may take a while to apply it.
+const HOLD_MS = { input: 10000, volume: 5000, mute: 5000 };
+
+// Power set from HomeKit is shown until the display reports it, or until this
+// long has passed. While turning on or off, a display can report the old state
+// or not answer at all (it restarts its network connection), for some seconds.
+const POWER_CONFIRM_MS = { on: 60000, off: 30000 };
+// How often the display is polled while it is turning on or off
+const POWER_POLL_MS = 2000;
 
 // Retries for selecting an input while the display is still turning on
 const INPUT_RETRIES = 8;
@@ -46,6 +52,7 @@ class SamsungTelevision {
         // What the display last reported; known once it has answered once
         this.state = { known: false, reachable: undefined, power: false, volume: null, mute: null, input: null };
         this.hold = {};
+        this.powerTarget = undefined; // { on, since, until } while turning on or off from HomeKit
         this.inputSelection = 0; // to abandon an older input retry loop
         this.playing = false; // for Play/Pause, as MDC has separate keys
 
@@ -184,22 +191,67 @@ class SamsungTelevision {
             const status = await this.mdc.getStatus();
             if (this.state.reachable !== true) {
                 this.log.info(`${this.label}: connected to ${this.config.host}`);
-                this.readInformation();
             }
             this.state.reachable = true;
             this.state.known = true;
             this.apply(status);
+            if (!this.informationRead) this.readInformation();
         } catch (error) {
-            // A display that is off without Network Standby does not answer
-            // at all, so an unreachable display is shown as off.
-            if (this.state.reachable !== false) {
-                this.log.warn(`${this.label}: no status from ${this.config.host} (${error.message}), shown as off`);
+            if (this.powerPending()) {
+                // Expected while the display turns on or off: keep showing the
+                // power set from HomeKit
+                this.log.debug(`${this.label}: no status while turning ${this.powerTarget.on ? 'on' : 'off'} (${error.message})`);
+            } else {
+                this.powerTimedOut();
+                // A display that is off without Network Standby does not answer
+                // at all, so an unreachable display is shown as off.
+                if (this.state.reachable !== false) {
+                    this.log.warn(`${this.label}: no status from ${this.config.host} (${error.message}), shown as off`);
+                }
+                this.state.reachable = false;
+                this.state.power = false;
+                this.update();
             }
-            this.state.reachable = false;
-            this.state.power = false;
-            this.update();
         }
-        if (!this.stopped) this.pollTimer = setTimeout(() => this.poll(), this.pollInterval);
+        if (!this.stopped) {
+            this.pollTimer = setTimeout(() => this.poll(), this.powerTarget ? POWER_POLL_MS : this.pollInterval);
+        }
+    }
+
+    // Show this power state until the display reports it
+    setPowerTarget(on) {
+        const now = Date.now();
+        this.powerTarget = { on, since: now, until: now + POWER_CONFIRM_MS[on ? 'on' : 'off'] };
+        this.state.power = on;
+    }
+
+    // Whether power set from HomeKit is still waiting for the display to report it
+    powerPending() {
+        return Boolean(this.powerTarget) && Date.now() < this.powerTarget.until;
+    }
+
+    // Give up waiting for the display to report the power set from HomeKit
+    powerTimedOut() {
+        if (!this.powerTarget) return;
+        const { on } = this.powerTarget;
+        this.powerTarget = undefined;
+        this.log.warn(`${this.label}: the display did not report ${on ? 'on' : 'off'} within ` +
+            `${POWER_CONFIRM_MS[on ? 'on' : 'off'] / 1000} seconds; showing what it reports`);
+    }
+
+    // Power from a status: the power set from HomeKit is kept until the display
+    // reports it, or until that has taken too long
+    applyPower(power) {
+        const target = this.powerTarget;
+        if (target && power === target.on) {
+            this.powerTarget = undefined;
+            this.log.debug(`${this.label}: ${power ? 'on' : 'off'} confirmed after ${((Date.now() - target.since) / 1000).toFixed(1)} seconds`);
+        } else if (target && this.powerPending()) {
+            return;
+        } else if (target) {
+            this.powerTimedOut();
+        }
+        this.state.power = power;
     }
 
     // Poll again soon, to show a change the display makes after a command
@@ -211,7 +263,8 @@ class SamsungTelevision {
 
     apply(status) {
         const now = Date.now();
-        for (const key of ['power', 'volume', 'mute', 'input']) {
+        this.applyPower(status.power);
+        for (const key of ['volume', 'mute', 'input']) {
             if (status[key] === null || status[key] === undefined) continue;
             // While a HomeKit change is being applied, keep showing it
             if (this.hold[key] > now && status[key] !== this.state[key]) continue;
@@ -276,16 +329,16 @@ class SamsungTelevision {
             await this.command('turning on', () => this.powerOn());
         } else {
             await this.command('turning off', () => this.mdc.setPower(false));
-            this.held('power', false);
+            this.setPowerTarget(false);
         }
-        this.pollSoon(on ? 4000 : 2000);
+        this.pollSoon(POWER_POLL_MS);
     }
 
     // Turn on, once: HomeKit may set Active and ActiveIdentifier together
     powerOn() {
         if (!this.poweringOn) {
             this.poweringOn = this.mdc.setPower(true)
-                .then(() => this.held('power', true))
+                .then(() => this.setPowerTarget(true))
                 .finally(() => { this.poweringOn = undefined; });
         }
         return this.poweringOn;
@@ -296,7 +349,8 @@ class SamsungTelevision {
         const name = input ? input.name : `0x${source.toString(16)}`;
         const selection = ++this.inputSelection;
 
-        if (this.state.power && !this.poweringOn) {
+        const turningOn = Boolean(this.poweringOn) || (this.powerPending() && this.powerTarget.on);
+        if (this.state.power && !turningOn) {
             this.log.info(`${this.label}: selecting input ${name}`);
             await this.command(`selecting input ${name}`, () => this.mdc.setInput(source));
             this.held('input', source);
@@ -304,16 +358,22 @@ class SamsungTelevision {
             return;
         }
 
-        // Selecting an input of a display that is off turns it on first. It may
-        // refuse the input while it is starting, so this is retried in the
-        // background, and HomeKit shows the input meanwhile.
-        this.log.info(`${this.label}: turning on to select input ${name}`);
-        await this.command('turning on', () => this.powerOn());
+        // Selecting an input of a display that is off turns it on first. While
+        // it is starting it may refuse the input or not answer, so this is
+        // retried in the background, and HomeKit shows the input meanwhile.
+        if (turningOn) {
+            this.log.info(`${this.label}: selecting input ${name} once the display has turned on`);
+            if (this.poweringOn) await this.command('turning on', () => this.poweringOn);
+        } else {
+            this.log.info(`${this.label}: turning on to select input ${name}`);
+            await this.command('turning on', () => this.powerOn());
+        }
         this.held('input', source);
         this.update();
         (async () => {
             for (let attempt = 1; attempt <= INPUT_RETRIES; attempt++) {
                 if (selection !== this.inputSelection) return;
+                this.held('input', source); // keep showing it while retrying
                 try {
                     await this.mdc.setInput(source);
                     this.held('input', source);
