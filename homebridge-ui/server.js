@@ -1,9 +1,11 @@
 // Server side of the custom settings page. Its test only reads from the
 // display (status, model, serial number, software version): it never sends a
-// command that changes the display, so testing cannot turn it on.
+// command that changes the display, so testing cannot turn it on. It saves the
+// model and serial number where the plugin keeps them.
 const net = require('node:net');
 const { HomebridgePluginUiServer, RequestError } = require('@homebridge/plugin-ui-utils');
 const { MDC, INPUT_SOURCES } = require('../MDC.js');
+const { storedFile, readStored, writeStored, learn } = require('../StoredSettings.js');
 const schema = require('../config.schema.json');
 
 const HOSTNAME_PATTERN = /^(?=.{1,253}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)(?:\.(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?))*\.?$/;
@@ -17,7 +19,14 @@ class SamsungMDCUiServer extends HomebridgePluginUiServer {
         super();
         this.onRequest('/sources', () => SOURCES);
         this.onRequest('/test', this.test.bind(this));
+        // The model saved for a display, which need not be reachable for it
+        this.onRequest('/known', ({ host, port, displayId }) =>
+            ({ model: readStored(this.file(String(host), port, displayId)).model ?? '' }));
         this.ready();
+    }
+
+    file(host, port, displayId) {
+        return storedFile(this.homebridgeStoragePath, { host, port, displayId });
     }
 
     async test(payload = {}) {
@@ -46,6 +55,7 @@ class SamsungMDCUiServer extends HomebridgePluginUiServer {
             const model = await optional(() => mdc.getModelName());
             const serial = await optional(() => mdc.getSerialNumber());
             const software = await optional(() => mdc.getSoftwareVersion());
+            this.save(this.file(host, port, displayId), { model, serial });
             const source = SOURCES.find(entry => entry.code === status.input);
             return {
                 ...status,
@@ -57,15 +67,24 @@ class SamsungMDCUiServer extends HomebridgePluginUiServer {
             };
         } catch (error) {
             const message = error.code === 'ECONNREFUSED'
-                ? `Connection refused by ${host}:${port}: check that MDC is set to RJ45 (LAN) on the display.`
-                : error.code === 'EHOSTUNREACH' || error.code === 'ENETUNREACH'
-                    ? `${host} cannot be reached from the Homebridge server.`
+                ? `${host} refused the connection. Check that MDC is set to RJ45 (LAN) on the display, and test again if it was just turned on.`
+                : ['ETIMEDOUT', 'EHOSTUNREACH', 'EHOSTDOWN', 'ENETUNREACH'].includes(error.code)
+                    ? `could not connect to ${host}. The display may be off without Network Standby, or off the network: turn it on and test again.`
                     : error.code === 'ENOTFOUND'
                         ? `${host} is not a known hostname.`
                         : error.message;
             throw new RequestError(message, { status: 502 });
         } finally {
             mdc.close();
+        }
+    }
+
+    save(file, information) {
+        try {
+            const stored = readStored(file);
+            if (learn(stored, information)) writeStored(file, stored);
+        } catch (error) {
+            console.error(`Could not save the model: ${error.message}`);
         }
     }
 }

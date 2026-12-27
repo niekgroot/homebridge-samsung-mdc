@@ -270,7 +270,7 @@ class MDC {
             const socket = net.connect({ host: this.host, port: this.port });
             const timer = setTimeout(() => {
                 socket.destroy();
-                reject(new MDCError(`Connect to ${this.host}:${this.port} timed out`));
+                reject(Object.assign(new MDCError(`Connect to ${this.host}:${this.port} timed out`), { code: 'ETIMEDOUT' }));
             }, this.timeout);
             socket.once('connect', () => {
                 clearTimeout(timer);

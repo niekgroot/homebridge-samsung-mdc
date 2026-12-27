@@ -3,9 +3,8 @@
 // status; get handlers answer from the last status, so the Home app never waits
 // on the display.
 
-const fs = require('fs');
-const path = require('path');
 const { MDC, MDCTimeoutError, INPUT_SOURCES, KEYS } = require('./MDC.js');
+const { storedFile, readStored, writeStored, learn } = require('./StoredSettings.js');
 
 const DEFAULT_INPUTS = [
     { name: 'HDMI 1', source: 'HDMI1' },
@@ -22,6 +21,9 @@ const HOLD_MS = { input: 10000, volume: 5000, mute: 5000 };
 const POWER_CONFIRM_MS = { on: 60000, off: 30000 };
 // How often the display is polled while it is turning on or off
 const POWER_POLL_MS = 2000;
+// Polls in a row that must fail before a display is shown as off, so that one
+// lost reply does not trigger automations
+const POLL_FAILURES = 2;
 // After power on, nothing is sent to the display for this long, and the
 // connection is opened anew, as python-samsung-mdc's example does (power on,
 // close, wait 15 seconds). The display restarts its network connection while
@@ -63,15 +65,15 @@ class SamsungTelevision {
 
         // What the display last reported; known once it has answered once
         this.state = { known: false, reachable: undefined, power: false, volume: null, mute: null, input: null };
+        this.failures = 0; // polls in a row without a status
         this.hold = {};
         this.powerTarget = undefined; // { on, since, until } while turning on or off from HomeKit
         this.inputTarget = undefined; // { source, name, since, until } for an input not replied to in time
         this.inputSelection = 0; // to abandon an older input retry loop
         this.playing = false; // for Play/Pause, as MDC has separate keys
 
-        this.storageFile = path.join(platform.api.user.storagePath(), 'samsung-mdc',
-            `${config.host.replace(/[^A-Za-z0-9.-]/g, '_')}-${config.port || 1515}-${config.displayId ?? 0}.json`);
-        this.stored = this.loadStored();
+        this.storageFile = storedFile(platform.api.user.storagePath(), config);
+        this.stored = readStored(this.storageFile);
 
         this.inputs = this.configuredInputs();
         this.setUpServices();
@@ -85,8 +87,8 @@ class SamsungTelevision {
 
         this.accessory.getService(this.Service.AccessoryInformation)
             .setCharacteristic(C.Manufacturer, 'Samsung')
-            .setCharacteristic(C.Model, this.config.model || 'Display')
-            .setCharacteristic(C.SerialNumber, `${this.config.host}#${this.config.displayId ?? 0}`);
+            .setCharacteristic(C.Model, this.config.model || this.stored.model || 'Display')
+            .setCharacteristic(C.SerialNumber, this.stored.serial || `${this.config.host}#${this.config.displayId ?? 0}`);
 
         this.tv = this.accessory.addService(this.Service.Television, this.config.name);
         this.tv.setCharacteristic(C.ConfiguredName, this.stored.name || this.config.name);
@@ -200,20 +202,26 @@ class SamsungTelevision {
 
     async poll() {
         clearTimeout(this.pollTimer);
+        let next = this.pollInterval;
         try {
             const status = await this.mdc.getStatus();
             if (this.state.reachable !== true) {
                 this.log.info(`${this.label}: connected to ${this.config.host}`);
             }
+            this.failures = 0;
             this.state.reachable = true;
             this.state.known = true;
             this.apply(status);
             if (!this.informationRead) this.readInformation();
         } catch (error) {
+            this.failures++;
             if (this.powerPending()) {
                 // Expected while the display turns on or off: keep showing the
                 // power set from HomeKit
                 this.log.debug(`${this.label}: no status while turning ${this.powerTarget.on ? 'on' : 'off'} (${error.message})`);
+            } else if (this.failures < POLL_FAILURES) {
+                this.log.debug(`${this.label}: no status (${error.message}), trying again`);
+                next = POWER_POLL_MS;
             } else {
                 this.powerTimedOut();
                 // A display that is off without Network Standby does not answer
@@ -228,7 +236,7 @@ class SamsungTelevision {
         }
         if (!this.stopped) {
             const waiting = this.powerTarget || this.inputTarget;
-            this.pollTimer = setTimeout(() => this.poll(), this.afterSettling(waiting ? POWER_POLL_MS : this.pollInterval));
+            this.pollTimer = setTimeout(() => this.poll(), this.afterSettling(waiting ? POWER_POLL_MS : next));
         }
     }
 
@@ -283,7 +291,7 @@ class SamsungTelevision {
     // Milliseconds until the display has settled after power on (0 if it has)
     settlingFor() {
         const target = this.powerTarget;
-        return target && target.on ? Math.max(0, target.settleUntil - Date.now()) : 0;
+        return target ? Math.max(0, target.settleUntil - Date.now()) : 0;
     }
 
     // A delay, extended to the end of settling after power on
@@ -355,6 +363,7 @@ class SamsungTelevision {
             const model = await this.mdc.getModelName();
             const serial = await this.mdc.getSerialNumber();
             const software = await this.mdc.getSoftwareVersion().catch(() => '');
+            if (learn(this.stored, { model, serial })) this.store();
             if (model && !this.config.model) info.updateCharacteristic(C.Model, model);
             if (serial) info.updateCharacteristic(C.SerialNumber, serial);
             this.informationRead = true;
@@ -388,14 +397,72 @@ class SamsungTelevision {
         if (on) {
             await this.command('turning on', () => this.powerOn());
         } else {
-            await this.command('turning off', () => this.mdc.setPower(false));
-            this.setPowerTarget(false);
+            await this.powerOff();
         }
         this.pollSoon(POWER_POLL_MS);
     }
 
+    async powerOff() {
+        this.inputSelection++; // abandon selecting an input
+        this.inputTarget = undefined;
+        if (this.poweringOn) await this.poweringOn.catch(() => undefined);
+        if (this.offLater) return;
+        if (this.powerPending() && this.powerTarget.on) {
+            this.powerOffLater();
+            return;
+        }
+        await this.command('turning off', () => this.mdc.setPower(false));
+        this.setPowerTarget(false);
+    }
+
+    // Turned off while it is turning on, when it does not answer: show it as off,
+    // and turn it off in the background once it does
+    async powerOffLater() {
+        const turningOn = this.powerTarget;
+        const later = { turningOn, sending: false };
+        const until = turningOn.settleUntil + POWER_CONFIRM_MS.on;
+        this.offLater = later;
+        this.powerTarget = { on: false, since: Date.now(), until: until + POWER_CONFIRM_MS.off, settleUntil: turningOn.settleUntil };
+        this.state.power = false;
+        this.update();
+        this.log.info(`${this.label}: the display is turning on; it is turned off once it answers`);
+        await delay(this.settlingFor());
+        while (this.offLater === later && !this.stopped) {
+            try {
+                later.sending = true;
+                await this.mdc.setPower(false);
+                if (this.offLater !== later) return; // turned on again meanwhile
+                this.offLater = undefined;
+                this.setPowerTarget(false);
+                this.pollSoon(POWER_POLL_MS);
+                return;
+            } catch (error) {
+                later.sending = false;
+                if (this.offLater !== later) return;
+                if (Date.now() >= until) {
+                    this.log.error(`${this.label}: turning off failed: ${error.message}`);
+                    this.offLater = undefined;
+                    this.powerTarget = undefined;
+                    this.pollSoon(0);
+                    return;
+                }
+                this.log.debug(`${this.label}: not turned off yet (${error.message}), retrying`);
+            }
+            await delay(POWER_POLL_MS);
+        }
+    }
+
     // Turn on, once: HomeKit may set Active and ActiveIdentifier together
     powerOn() {
+        const later = this.offLater;
+        this.offLater = undefined;
+        if (later && !later.sending) {
+            // Not turned off yet, so it is still turning on
+            this.powerTarget = later.turningOn;
+            this.state.power = true;
+            this.update();
+            return Promise.resolve();
+        }
         if (!this.poweringOn) {
             this.poweringOn = this.mdc.setPower(true)
                 .then(() => {
@@ -546,24 +613,15 @@ class SamsungTelevision {
         await this.command(`remote key ${name}`, () => this.mdc.remoteKey(key));
     }
 
-    // --- Names and visibility set in HomeKit, kept across restarts ---
-
-    loadStored() {
-        try {
-            const stored = JSON.parse(fs.readFileSync(this.storageFile, 'utf8'));
-            return { name: stored.name, inputs: stored.inputs || {} };
-        } catch {
-            return { inputs: {} };
-        }
-    }
+    // --- Names and visibility set in HomeKit, model and serial number, kept
+    // across restarts ---
 
     store(change) {
-        change(this.stored);
+        change?.(this.stored);
         try {
-            fs.mkdirSync(path.dirname(this.storageFile), { recursive: true });
-            fs.writeFileSync(this.storageFile, JSON.stringify(this.stored, null, 2));
+            writeStored(this.storageFile, this.stored);
         } catch (error) {
-            this.log.warn(`${this.label}: could not save names and visibility: ${error.message}`);
+            this.log.warn(`${this.label}: could not save its settings: ${error.message}`);
         }
     }
 

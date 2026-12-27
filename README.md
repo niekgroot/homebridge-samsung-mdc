@@ -16,19 +16,31 @@ The MDC framing and command codes are the same as [python-samsung-mdc](https://p
 
 ### Display setup
 
-On the display (menu names vary by model):
+These settings are needed. Menu names vary by model:
 
-- **MDC connection**: set to RJ45 (LAN), so MDC is accepted over the network on TCP port `1515`. A stable IP address for the display is recommended.
-- **Network Standby**: turn on. Without it the display does not answer over the network while it is off, so it can be turned off from HomeKit but not on again. The plugin shows a display that does not answer as off.
-- **Display ID**: note it (often `0` or `1`); it must match the plugin's **Display ID**.
-- **Secured Protocol**: if it is on (newer firmware), MDC runs over TLS and needs the display's PIN. Set the same PIN in the plugin. If it is off, leave the PIN empty.
+| Setting on the display | Value | Without it |
+|---|---|---|
+| **MDC connection** | RJ45 (LAN) | The display refuses the plugin (TCP port `1515`) |
+| **Network Standby** | On | The display does not answer while it is off: it can be turned off from HomeKit but not on again |
+| **Display ID** | Any, often `0` or `1`; the same as in the plugin | The display does not answer the plugin |
+| **Secured Protocol** (newer firmware) | Off, or on with its PIN set in the plugin | The test says which of the two does not match |
+| IP address | Fixed, or reserved in the DHCP server | The plugin loses the display when its address changes |
+
+#### First-time setup
+
+1. Turn the display **on**.
+2. In the plugin's settings, enter its address and display ID, and press **Test**. It should show the model and current input, and fill in the model under **Advanced**. If it shows an error in red, follow what it says and test again.
+3. Set its inputs, as MDC cannot list the ones it has.
+4. Save, and restart Homebridge.
+5. [Add the display to the Home app](#adding-the-display-to-the-home-app).
+6. Check that it turns on again: turn it off from the Home app, wait a minute, and turn it on. If it stays off, check **Network Standby**.
 
 ### Configuration
 
 Configure the plugin in the Homebridge Config UI. Its settings page has a card per display, with:
 
 - **Name**, **IP address or hostname**, **MDC port**, **Display ID** and **Secured Protocol PIN**.
-- **Test**, which reads the display's status, model, serial number and software version, and shows them or the error. It only reads: it never turns the display on or changes it. The page tests each display when it opens.
+- **Test**, which reads the display's status, model, serial number and software version, and shows them or the error. It fills in the model if that is empty. It never turns the display on or changes it. The page tests each display when it opens.
 - **Inputs**: a name and a source each, in the order HomeKit shows them. After a test, an input the display is on that is not listed yet can be added with one click.
 - **Advanced**: model, poll interval and response timeout.
 
@@ -63,7 +75,7 @@ In the Homebridge config, the settings are stored as:
 | `displayId` | `0` | The display's ID. |
 | `pin` | | Secured Protocol PIN (4 digits). Only for displays with the Secured Protocol on. |
 | `inputs` | HDMI 1, HDMI 2 | Inputs to show, each a `name` and a `source`. |
-| `model` | as reported | Model shown in HomeKit. |
+| `model` | as reported | Model shown in HomeKit. Filled in by **Test**. After replacing the display, clear it and test again. |
 | `pollInterval` | `10` | Seconds between status polls (2–300). |
 | `timeout` | `5` | Seconds to wait for the display to connect or respond. |
 
@@ -79,12 +91,12 @@ The accessory's identity is its host, port and display ID: changing one of these
 
 - **Power** (Active) sends MDC power on or off. HomeKit keeps showing the power set from HomeKit until the display reports it, as a display turning on or off can keep reporting its old state, or not answer at all, for several seconds. After power on, the plugin waits 15 seconds before it sends anything else; see [Timing](#timing).
 - **Inputs** are shown in the order configured. The display replies to an input change only once it has switched, which takes several seconds, so HomeKit is answered at once and shows the chosen input; the display's reply, or a poll if it does not reply in time, confirms it. If the display refuses the input or cannot be reached, the error is logged and HomeKit shows the actual input again. Choosing an input of a display that is off turns it on first, then selects the input once the display has settled, retrying while it is still starting. The PC variants of HDMI sources, which the display reports for some content, are shown as their HDMI input; DVI video as DVI. An input the display reports that is not configured is logged, and HomeKit keeps showing the last configured one.
-- **Names and visibility** of the television and its inputs set in the Home app are kept across restarts, in `samsung-mdc/` in the Homebridge storage folder.
+- **Names and visibility** of the television and its inputs set in the Home app, and the display's model and serial number, are kept across restarts, in `samsung-mdc/` in the Homebridge storage folder.
 - **Speaker**: volume (0–100) and mute. The Home app does not show volume; it is used by the Remote's volume buttons (one step up or down per press), Siri and automations. Displays without audio report none, and are not updated. A display that is off reports itself muted, so mute is only updated while it is on.
 - **Remote** keys are sent as MDC virtual remote keys: arrows, Select (Enter), Back (Return), Exit, Info, Rewind and Fast forward. MDC has separate Play and Pause keys, so Play/Pause alternates between them. Keys are sent one at a time, each after the display has replied to the previous one.
 - **View TV Settings** in the Home app opens the display's menu.
 
-The plugin polls the display's status (power, volume, mute and input in one MDC command) every `pollInterval` seconds, and soon after each change from HomeKit. Its connection is closed between commands, so other MDC clients (such as MagicInfo or `samsung-mdc`) can reach the display. A display that does not answer is shown as off; the log notes when it stops and starts answering.
+The plugin polls the display's status (power, volume, mute and input in one MDC command) every `pollInterval` seconds, and soon after each change from HomeKit. Its connection is closed between commands, so other MDC clients (such as MagicInfo or `samsung-mdc`) can reach the display. A display that does not answer twice in a row is shown as off; the log notes when it stops and starts answering.
 
 ### Timing
 
@@ -108,12 +120,12 @@ The plugin's timings, and their basis:
 | Reply to an input change | 10 seconds (or `timeout`, if longer). HomeKit is answered at once; see [Inputs](#accessories-and-controls). | About twice the measured 4.0–4.8 s, which is close to 5 seconds |
 | Input not replied to in time | Shown while polls check that the display switches, until 20 seconds after it was sent; then an error is logged and the actual input shown | The plugin's own |
 | After power on | Nothing is sent for 15 seconds, then the connection is opened anew | python-samsung-mdc's example: power on, close the connection, wait 15 seconds. Measured: the display reports on after 13.1 s. |
-| Commands from HomeKit in those 15 seconds | An input is selected when they have passed (retried for about 20 seconds more if the display is still starting). Volume, mute and remote keys are refused at once and logged, as HomeKit would otherwise wait for them. Power off is sent. | |
+| Commands from HomeKit in those 15 seconds | An input is selected when they have passed (retried for about 20 seconds more if the display is still starting). Volume, mute and remote keys are refused at once and logged, as HomeKit would otherwise wait for them. Power off is shown at once, and sent when they have passed (retried for up to a minute). | |
 | Power shown in HomeKit | The power set from HomeKit, until the display reports it: up to 60 seconds for on, 30 for off. Then what the display reports, with a warning in the log. | The plugin's own: over four times the measured 13.1 s, and twice the measured 14.0 s |
 | Polling while turning on or off, or confirming an input | Every 2 seconds (after the 15 seconds when turning on) | The plugin's own |
 | Changes shown before a poll confirms them | Input 10 seconds after the reply, volume and mute 5 seconds | The plugin's own |
 | Between remote keys | No pause: each key is sent after the display replied to the previous one | python-samsung-mdc recommends pauses between remote keys in its scripts (3 seconds in its example). That suits scripted menu sequences, not the Remote in Control Center, which would become unusable. |
-| Status poll | Every 10 seconds (`pollInterval`) | The plugin's own |
+| Status poll | Every 10 seconds (`pollInterval`); 2 seconds after one without an answer | The plugin's own |
 | Idle connection | Closed after 1 second, so other MDC clients can reach the display | The plugin's own; python-samsung-mdc keeps a connection for the commands of one run |
 
 ### Checking the connection
@@ -136,6 +148,7 @@ The target is `DISPLAY_ID@HOST[:PORT]`, as for `samsung-mdc`. Commands: `status`
 - `index.js`: the platform; publishes a television accessory per configured display.
 - `televisionAccessory.js`: the television, speaker and input services, polling, and HomeKit handlers.
 - `MDC.js`: the MDC client (TCP, optional TLS with PIN, framing, commands).
+- `StoredSettings.js`: what is kept per display in the Homebridge storage folder.
 - `mdc-cli.js`: command-line connection check.
 - `homebridge-ui/`: the settings page (`public/`) and its server (`server.js`), which runs the read-only test.
 - `config.schema.json`: the configuration schema, also the source list of the settings page.

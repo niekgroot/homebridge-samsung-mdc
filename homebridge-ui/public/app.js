@@ -1,6 +1,6 @@
 // Custom settings page. Changes are passed to the Homebridge settings window with
 // updatePluginConfig(); its Save button writes them to the config. Testing a
-// display only reads from it (see ../server.js).
+// display only reads from it, and fills in its model (see ../server.js).
 const PLATFORM_NAME = 'SamsungMDC';
 const DEFAULT_NAME = 'Samsung MDC'; // shown as the log prefix
 const DEFAULTS = { port: 1515, displayId: 0, pollInterval: 10, timeout: 5 };
@@ -175,6 +175,15 @@ function field(display, key, label, { type = 'text', placeholder = '', note = ''
     ]);
 }
 
+// Fill in the model, if it is known and the field is empty
+function fillIn(display, { model }) {
+    if (display.model.trim() || !model) return false;
+    display.model = model;
+    const input = document.getElementById(`display-${display.key}-model`);
+    if (input) input.value = model;
+    return true;
+}
+
 function testStatus(display) {
     const test = display.test;
     if (!test) return element('div', { className: 'note mt-1', textContent: 'Not tested yet.' });
@@ -182,6 +191,12 @@ function testStatus(display) {
     if (test.state === 'error') return element('div', { className: 'text-danger mt-1', textContent: `Failed: ${test.message}` });
 
     const r = test.result;
+    if (!r.power && !display.model.trim()) {
+        return element('div', {
+            className: 'text-warning mt-1',
+            textContent: 'Connected, but off. Turn the display on and test again to fill in its model.'
+        });
+    }
     const parts = [r.power ? 'on' : 'off', `input ${r.inputLabel}`];
     if (r.volume !== null) parts.push(`volume ${r.volume}${r.mute ? ', muted' : ''}`);
     const about = [r.model, r.serial && `serial ${r.serial}`, r.software && `software ${r.software}`].filter(Boolean).join(', ');
@@ -313,7 +328,7 @@ function renderDisplay(display, index) {
     body.append(element('details', { className: 'mb-2' }, [
         element('summary', { textContent: 'Advanced' }),
         element('div', { className: 'row mt-2' }, [
-            field(display, 'model', 'Model', { width: 'col-sm-4', note: 'Empty: as reported by the display.' }),
+            field(display, 'model', 'Model', { width: 'col-sm-4', note: 'Shown in HomeKit. Filled in by the test.' }),
             field(display, 'pollInterval', 'Poll interval (seconds)', { type: 'number', width: 'col-sm-4' }),
             field(display, 'timeout', 'Response timeout (seconds)', { type: 'number', width: 'col-sm-4' })
         ])
@@ -371,6 +386,7 @@ async function testDisplay(display) {
             pin: display.pin.trim()
         });
         display.test = { state: 'ok', result };
+        if (fillIn(display, result)) edited(display);
     } catch (error) {
         display.test = { state: 'error', message: error.message };
     }
@@ -384,7 +400,14 @@ async function load() {
         [configs, sources] = await Promise.all([homebridge.getPluginConfig(), homebridge.request('/sources')]);
         const config = configs.find(entry => entry.platform === PLATFORM_NAME);
         displays = (Array.isArray(config?.displays) ? config.displays : []).map(fromConfig);
+        const filled = await Promise.all(displays.filter(display => display.host.trim()).map(async display =>
+            fillIn(display, await homebridge.request('/known', {
+                host: display.host.trim(),
+                port: toInteger(display.port, DEFAULTS.port),
+                displayId: toInteger(display.displayId, DEFAULTS.displayId)
+            }).catch(() => ({})))));
         render();
+        if (filled.includes(true)) updateConfig();
         return true;
     } catch (error) {
         setPageStatus(`Could not load the plugin configuration: ${error.message}`, 'error');
