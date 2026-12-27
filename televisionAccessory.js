@@ -22,6 +22,11 @@ const HOLD_MS = { input: 10000, volume: 5000, mute: 5000 };
 const POWER_CONFIRM_MS = { on: 60000, off: 30000 };
 // How often the display is polled while it is turning on or off
 const POWER_POLL_MS = 2000;
+// After power on, nothing is sent to the display for this long, and the
+// connection is opened anew, as python-samsung-mdc's example does (power on,
+// close, wait 15 seconds). The display restarts its network connection while
+// it turns on: it answered again 11 to 13 seconds after power on in tests.
+const POWER_ON_SETTLE_MS = 15000;
 
 // An input the display did not reply to in time is shown until the display
 // reports it, or until this long has passed: a display can be slow to reply
@@ -221,14 +226,19 @@ class SamsungTelevision {
         }
         if (!this.stopped) {
             const waiting = this.powerTarget || this.inputTarget;
-            this.pollTimer = setTimeout(() => this.poll(), waiting ? POWER_POLL_MS : this.pollInterval);
+            this.pollTimer = setTimeout(() => this.poll(), this.afterSettling(waiting ? POWER_POLL_MS : this.pollInterval));
         }
     }
 
     // Show this power state until the display reports it
     setPowerTarget(on) {
         const now = Date.now();
-        this.powerTarget = { on, since: now, until: now + POWER_CONFIRM_MS[on ? 'on' : 'off'] };
+        this.powerTarget = {
+            on,
+            since: now,
+            until: now + POWER_CONFIRM_MS[on ? 'on' : 'off'],
+            settleUntil: on ? now + POWER_ON_SETTLE_MS : now
+        };
         this.state.power = on;
     }
 
@@ -265,7 +275,28 @@ class SamsungTelevision {
     pollSoon(ms = 2000) {
         if (this.stopped) return;
         clearTimeout(this.pollTimer);
-        this.pollTimer = setTimeout(() => this.poll(), ms);
+        this.pollTimer = setTimeout(() => this.poll(), this.afterSettling(ms));
+    }
+
+    // Milliseconds until the display has settled after power on (0 if it has)
+    settlingFor() {
+        const target = this.powerTarget;
+        return target && target.on ? Math.max(0, target.settleUntil - Date.now()) : 0;
+    }
+
+    // A delay, extended to the end of settling after power on
+    afterSettling(ms) {
+        return Math.max(ms, this.settlingFor());
+    }
+
+    // Refuse a command while the display is settling after power on: it would
+    // not be answered, and HomeKit would wait for it
+    refuseWhileSettling(description) {
+        const ms = this.settlingFor();
+        if (!ms) return;
+        this.log.info(`${this.label}: ${description} not sent: the display is turning on (ready in ${Math.ceil(ms / 1000)} seconds)`);
+        const { HapStatusError, HAPStatus } = this.platform.api.hap;
+        throw new HapStatusError(HAPStatus.SERVICE_COMMUNICATION_FAILURE);
     }
 
     apply(status) {
@@ -363,7 +394,10 @@ class SamsungTelevision {
     powerOn() {
         if (!this.poweringOn) {
             this.poweringOn = this.mdc.setPower(true)
-                .then(() => this.setPowerTarget(true))
+                .then(() => {
+                    this.setPowerTarget(true);
+                    this.mdc.close(); // reconnect after settling
+                })
                 .finally(() => { this.poweringOn = undefined; });
         }
         return this.poweringOn;
@@ -411,6 +445,7 @@ class SamsungTelevision {
         this.held('input', source);
         this.update();
         (async () => {
+            await delay(this.settlingFor());
             for (let attempt = 1; attempt <= INPUT_RETRIES; attempt++) {
                 if (selection !== this.inputSelection) return;
                 this.held('input', source); // keep showing it while retrying
@@ -434,18 +469,21 @@ class SamsungTelevision {
     }
 
     async setVolume(volume) {
+        this.refuseWhileSettling('volume');
         this.log.info(`${this.label}: volume ${volume}`);
         await this.command('setting the volume', () => this.mdc.setVolume(volume));
         this.held('volume', volume);
     }
 
     async setMute(mute) {
+        this.refuseWhileSettling(mute ? 'mute' : 'unmute');
         this.log.info(`${this.label}: ${mute ? 'muting' : 'unmuting'}`);
         await this.command(mute ? 'muting' : 'unmuting', () => this.mdc.setMute(mute));
         this.held('mute', mute);
     }
 
     async volumeStep(up) {
+        this.refuseWhileSettling(`volume ${up ? 'up' : 'down'}`);
         this.log.debug(`${this.label}: volume ${up ? 'up' : 'down'}`);
         await this.command(`volume ${up ? 'up' : 'down'}`, () => this.mdc.volumeStep(up));
         // The display sets the new volume: show it at the next poll
@@ -483,6 +521,7 @@ class SamsungTelevision {
     }
 
     async sendKey(key, name) {
+        this.refuseWhileSettling(`remote key ${name}`);
         this.log.debug(`${this.label}: remote key ${name}`);
         await this.command(`remote key ${name}`, () => this.mdc.remoteKey(key));
     }
