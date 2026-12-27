@@ -16,24 +16,12 @@ The MDC framing and command codes are the same as [python-samsung-mdc](https://p
 
 ### Display setup
 
-These settings are needed. Menu names vary by model:
-
-| Setting on the display | Value | Without it |
-|---|---|---|
-| **MDC connection** | RJ45 (LAN) | The display refuses the plugin (TCP port `1515`) |
-| **Network Standby** | On | The display does not answer while it is off: it can be turned off from HomeKit but not on again |
-| **Display ID** | Any, often `0` or `1`; the same as in the plugin | The display does not answer the plugin |
-| **Secured Protocol** (newer firmware) | Off, or on with its PIN set in the plugin | The test says which of the two does not match |
-| IP address | Fixed, or reserved in the DHCP server | The plugin loses the display when its address changes |
-
-#### First-time setup
-
 1. Turn the display **on**.
 2. In the plugin's settings, enter its address and display ID, and press **Test**. It should show the model and current input, and fill in the model under **Advanced**. If it shows an error in red, follow what it says and test again.
 3. Set its inputs, as MDC cannot list the ones it has.
 4. Save, and restart Homebridge.
 5. [Add the display to the Home app](#adding-the-display-to-the-home-app).
-6. Check that it turns on again: turn it off from the Home app, wait a minute, and turn it on. If it stays off, check **Network Standby**.
+6. Check that it turns on again: turn it off from the Home app, wait a minute, and turn it on. If it stays off, turn on the display's **Network Standby** setting, so it answers over the network while it is off.
 
 ### Configuration
 

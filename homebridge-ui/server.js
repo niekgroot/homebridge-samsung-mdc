@@ -67,7 +67,7 @@ class SamsungMDCUiServer extends HomebridgePluginUiServer {
             };
         } catch (error) {
             const message = error.code === 'ECONNREFUSED'
-                ? `${host} refused the connection. Check that MDC is set to RJ45 (LAN) on the display, and test again if it was just turned on.`
+                ? `${host} refused the connection. Check that the display accepts MDC over the network, and test again if it was just turned on.`
                 : ['ETIMEDOUT', 'EHOSTUNREACH', 'EHOSTDOWN', 'ENETUNREACH'].includes(error.code)
                     ? `could not connect to ${host}. The display may be off without Network Standby, or off the network: turn it on and test again.`
                     : error.code === 'ENOTFOUND'
