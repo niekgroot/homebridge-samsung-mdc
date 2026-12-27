@@ -147,9 +147,10 @@ class MDC {
     }
 
     // Send a command and return its response data (without the subcommand
-    // byte, as none of the commands used here has one).
-    send(cmd, data = []) {
-        const result = this.queue.then(() => this.exchange(cmd, data));
+    // byte, as none of the commands used here has one). replyTimeout, in ms,
+    // overrides the timeout for the reply to this command.
+    send(cmd, data = [], replyTimeout = this.timeout) {
+        const result = this.queue.then(() => this.exchange(cmd, data, replyTimeout));
         this.queue = result.catch(() => undefined);
         return result;
     }
@@ -184,8 +185,10 @@ class MDC {
         await this.send(CMD.MUTE, [mute ? 0x01 : 0x00]);
     }
 
-    async setInput(source) {
-        await this.send(CMD.INPUT_SOURCE, [source]);
+    // The display replies once it has switched, which took 4 to 5 seconds in
+    // tests: replyTimeout allows for that
+    async setInput(source, replyTimeout = this.timeout) {
+        await this.send(CMD.INPUT_SOURCE, [source], replyTimeout);
     }
 
     async volumeStep(up) {
@@ -218,7 +221,7 @@ class MDC {
 
     // --- Connection and framing ---
 
-    async exchange(cmd, data) {
+    async exchange(cmd, data, replyTimeout = this.timeout) {
         clearTimeout(this.idleTimer);
         try {
             if (!this.stream) await this.open();
@@ -227,7 +230,7 @@ class MDC {
             this.debug(`Sent ${request.toString('hex')}`);
             this.stream.write(request);
 
-            const header = await this.read(4);
+            const header = await this.read(4, replyTimeout);
             if (header[0] !== HEADER) {
                 const text = Buffer.concat([header, this.rx]).toString('latin1');
                 if (text.startsWith('MDCSTART')) {
@@ -352,7 +355,7 @@ class MDC {
     }
 
     // Read exactly count bytes
-    read(count) {
+    read(count, timeout = this.timeout) {
         return new Promise((resolve, reject) => {
             if (!this.stream) {
                 reject(new MDCError('Not connected'));
@@ -361,7 +364,7 @@ class MDC {
             const timer = setTimeout(() => {
                 this.reader = undefined;
                 reject(new MDCTimeoutError('Timed out waiting for the display to respond'));
-            }, this.timeout);
+            }, timeout);
             this.reader = { count, resolve, reject, timer };
             this.deliver();
         });

@@ -78,9 +78,9 @@ The accessory's identity is its host, port and display ID: changing one of these
 ### Accessories and controls
 
 - **Power** (Active) sends MDC power on or off. HomeKit keeps showing the power set from HomeKit until the display reports it, as a display turning on or off can keep reporting its old state, or not answer at all, for several seconds. After power on, the plugin waits 15 seconds before it sends anything else; see [Timing](#timing).
-- **Inputs** are shown in the order configured. If the display does not reply in time to an input change, HomeKit keeps showing the chosen input while the plugin checks that the display switches. An input the display refuses is reported straight away. Choosing an input of a display that is off turns it on first, then selects the input once the display has settled, retrying while it is still starting. The PC variants of HDMI sources, which the display reports for some content, are shown as their HDMI input; DVI video as DVI. An input the display reports that is not configured is logged, and HomeKit keeps showing the last configured one.
+- **Inputs** are shown in the order configured. The display replies to an input change only once it has switched, which takes several seconds, so HomeKit is answered at once and shows the chosen input; the display's reply, or a poll if it does not reply in time, confirms it. If the display refuses the input or cannot be reached, the error is logged and HomeKit shows the actual input again. Choosing an input of a display that is off turns it on first, then selects the input once the display has settled, retrying while it is still starting. The PC variants of HDMI sources, which the display reports for some content, are shown as their HDMI input; DVI video as DVI. An input the display reports that is not configured is logged, and HomeKit keeps showing the last configured one.
 - **Names and visibility** of the television and its inputs set in the Home app are kept across restarts, in `samsung-mdc/` in the Homebridge storage folder.
-- **Speaker**: volume (0–100) and mute. The Home app does not show volume; it is used by the Remote's volume buttons (one step up or down per press), Siri and automations. Displays without audio report none, and are not updated.
+- **Speaker**: volume (0–100) and mute. The Home app does not show volume; it is used by the Remote's volume buttons (one step up or down per press), Siri and automations. Displays without audio report none, and are not updated. A display that is off reports itself muted, so mute is only updated while it is on.
 - **Remote** keys are sent as MDC virtual remote keys: arrows, Select (Enter), Back (Return), Exit, Info, Rewind and Fast forward. MDC has separate Play and Pause keys, so Play/Pause alternates between them. Keys are sent one at a time, each after the display has replied to the previous one.
 - **View TV Settings** in the Home app opens the display's menu.
 
@@ -88,17 +88,30 @@ The plugin polls the display's status (power, volume, mute and input in one MDC 
 
 ### Timing
 
-The plugin follows python-samsung-mdc's timings, which the display's behaviour in tests agrees with. Where python-samsung-mdc has none, the plugin's own are generous, as a slow display is shown correctly a little later, while a timeout shown in HomeKit would be wrong.
+The plugin follows python-samsung-mdc's timings, and the display's own timings as measured on a QM49H (software T-KTMLAKUC-2080.2) with the plugin's MDC client from a Mac on the same network:
+
+| Measured | Time |
+|---|---|
+| Status read (including connecting) | 35–49 ms while off; 22–262 ms, median 71 ms, while on |
+| Power on: reply | 18 ms |
+| Power on: until the display reports on | 13.1 s. It did not reply, then refused connections, for most of that time. |
+| Power off: reply | 19 ms |
+| Power off: until the display reports off | 14.0 s. It still reported on just after, then did not answer from about 4 to 14 s. |
+| Input change: reply | 4.0–4.8 s (4 changes, including back to back). The display replies once it has switched: a status read straight after reports the new input. |
+| Mute, unmute: reply | 457 ms, 102 ms |
+
+The plugin's timings, and their basis:
 
 | | Plugin | Basis |
 |---|---|---|
 | Connect, and each reply | 5 seconds (`timeout`) | python-samsung-mdc's default timeout |
-| After power on | Nothing is sent for 15 seconds, then the connection is opened anew | python-samsung-mdc's example: power on, close the connection, wait 15 seconds. In tests the display answered again 11 to 13 seconds after power on. |
+| Reply to an input change | 10 seconds (or `timeout`, if longer). HomeKit is answered at once; see [Inputs](#accessories-and-controls). | About twice the measured 4.0–4.8 s, which is close to 5 seconds |
+| Input not replied to in time | Shown while polls check that the display switches, until 20 seconds after it was sent; then an error is logged and the actual input shown | The plugin's own |
+| After power on | Nothing is sent for 15 seconds, then the connection is opened anew | python-samsung-mdc's example: power on, close the connection, wait 15 seconds. Measured: the display reports on after 13.1 s. |
 | Commands from HomeKit in those 15 seconds | An input is selected when they have passed (retried for about 20 seconds more if the display is still starting). Volume, mute and remote keys are refused at once and logged, as HomeKit would otherwise wait for them. Power off is sent. | |
-| Power shown in HomeKit | The power set from HomeKit, until the display reports it: up to 60 seconds for on, 30 for off. Then what the display reports, with a warning in the log. | The plugin's own. In tests the display stopped answering for a while within the first 17 seconds of turning on or off. |
-| Polling while turning on or off | Every 2 seconds (after the 15 seconds when turning on) | The plugin's own |
-| Input change not replied to in time | The chosen input is shown while the plugin checks for up to 15 seconds that the display switches; then an error is logged and the actual input shown | The plugin's own. In tests an input change was not replied to within 5 seconds, though the display switched. |
-| Changes shown before a poll confirms them | Input 10 seconds, volume and mute 5 seconds | The plugin's own |
+| Power shown in HomeKit | The power set from HomeKit, until the display reports it: up to 60 seconds for on, 30 for off. Then what the display reports, with a warning in the log. | The plugin's own: over four times the measured 13.1 s, and twice the measured 14.0 s |
+| Polling while turning on or off, or confirming an input | Every 2 seconds (after the 15 seconds when turning on) | The plugin's own |
+| Changes shown before a poll confirms them | Input 10 seconds after the reply, volume and mute 5 seconds | The plugin's own |
 | Between remote keys | No pause: each key is sent after the display replied to the previous one | python-samsung-mdc recommends pauses between remote keys in its scripts (3 seconds in its example). That suits scripted menu sequences, not the Remote in Control Center, which would become unusable. |
 | Status poll | Every 10 seconds (`pollInterval`) | The plugin's own |
 | Idle connection | Closed after 1 second, so other MDC clients can reach the display | The plugin's own; python-samsung-mdc keeps a connection for the commands of one run |
