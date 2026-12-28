@@ -55,7 +55,7 @@
             "model": {
               "title": "Model",
               "type": "string",
-              "description": "Shown in HomeKit. Filled in by the test."
+              "description": "Shown in HomeKit. Set by Test and configure."
             },
             "pollInterval": {
               "title": "Status poll interval (seconds)",

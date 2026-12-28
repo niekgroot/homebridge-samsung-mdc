@@ -1,7 +1,7 @@
 // What is kept per display, by address and display ID, in samsung-mdc/ in the
 // Homebridge storage folder: names and visibility set in the Home app, and the
 // model and serial number the display reported. Used by the plugin and by the
-// Test button of the settings page.
+// settings page.
 
 const fs = require('fs');
 const path = require('path');

@@ -17,7 +17,7 @@ The MDC framing and command codes are the same as [python-samsung-mdc](https://p
 ### Display setup
 
 1. Turn the display **on**.
-2. In the plugin's settings, enter its address and display ID, and press **Test**. It should show the model and current input, and fill in the model under **Advanced**. If it shows an error in red, follow what it says and test again.
+2. In the plugin's settings, enter its address and display ID, and press **Test and configure**. It should show the model and current input, and fill in the model under **Advanced**. If it shows an error in red, follow what it says and try again.
 3. Set its inputs, as MDC cannot list the ones it has.
 4. Save, and restart Homebridge.
 5. [Add the display to the Home app](#adding-the-display-to-the-home-app).
@@ -28,7 +28,7 @@ The MDC framing and command codes are the same as [python-samsung-mdc](https://p
 Configure the plugin in the Homebridge Config UI. Its settings page has a card per display, with:
 
 - **Name**, **IP address or hostname**, **MDC port**, **Display ID** and **Secured Protocol PIN**.
-- **Test**, which reads the display's status, model, serial number and software version, and shows them or the error. It fills in the model if that is empty. It never turns the display on or changes it. The page tests each display when it opens.
+- **Test and configure**, which reads the display's status, model, serial number and software version, and shows them or the error. It then sets the model to what the display reports and the inputs to HDMI 1 and HDMI 2, **replacing your own changes to them**: use it for the first setup, or to start again. If the test fails, nothing is replaced. It never turns the display on or changes it. The page also tests each display when it opens; that only fills in an empty model.
 - **Inputs**: a name and a source each, in the order HomeKit shows them. After a test, an input the display is on that is not listed yet can be added with one click.
 - **Advanced**: model, poll interval and response timeout.
 
@@ -63,7 +63,7 @@ In the Homebridge config, the settings are stored as:
 | `displayId` | `0` | The display's ID. |
 | `pin` | | Secured Protocol PIN (4 digits). Only for displays with the Secured Protocol on. |
 | `inputs` | HDMI 1, HDMI 2 | Inputs to show, each a `name` and a `source`. |
-| `model` | as reported | Model shown in HomeKit. Filled in by **Test**. After replacing the display, clear it and test again. |
+| `model` | as reported | Model shown in HomeKit. Set by **Test and configure**. |
 | `pollInterval` | `10` | Seconds between status polls (2–300). |
 | `timeout` | `5` | Seconds to wait for the display to connect or respond. |
 

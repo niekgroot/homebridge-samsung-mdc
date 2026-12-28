@@ -4,7 +4,8 @@
 const PLATFORM_NAME = 'SamsungMDC';
 const DEFAULT_NAME = 'Samsung MDC'; // shown as the log prefix
 const DEFAULTS = { port: 1515, displayId: 0, pollInterval: 10, timeout: 5 };
-const NEW_DISPLAY_INPUTS = [{ name: 'HDMI 1', source: 'HDMI1' }, { name: 'HDMI 2', source: 'HDMI2' }];
+// MDC cannot list a display's inputs, so every display starts with these
+const DEFAULT_INPUTS = [{ name: 'HDMI 1', source: 'HDMI1' }, { name: 'HDMI 2', source: 'HDMI2' }];
 
 const container = document.getElementById('displays');
 const pageStatus = document.getElementById('page-status');
@@ -175,9 +176,9 @@ function field(display, key, label, { type = 'text', placeholder = '', note = ''
     ]);
 }
 
-// Fill in the model, if it is known and the field is empty
-function fillIn(display, { model }) {
-    if (display.model.trim() || !model) return false;
+// Fill in the model, if it is known and the field is empty or is to be replaced
+function fillIn(display, { model }, replace = false) {
+    if (!model || (display.model.trim() && !replace)) return false;
     display.model = model;
     const input = document.getElementById(`display-${display.key}-model`);
     if (input) input.value = model;
@@ -305,13 +306,17 @@ function renderDisplay(display, index) {
         edited(display);
     });
     const testButton = element('button', {
-        className: 'btn btn-secondary', type: 'button', textContent: 'Test', disabled: display.test?.state === 'testing'
+        className: 'btn btn-secondary', type: 'button', textContent: 'Test and configure', disabled: display.test?.state === 'testing'
     });
-    testButton.addEventListener('click', () => testDisplay(display));
+    testButton.addEventListener('click', () => testDisplay(display, true));
     const status = element('div', { role: 'status', 'aria-live': 'polite' }, [testStatus(display)]);
     body.append(element('div', { className: 'mb-2' }, [
         element('label', { className: 'form-label', htmlFor: hostId, textContent: 'IP address or hostname' }),
         element('div', { className: 'input-group' }, [hostInput, testButton]),
+        element('div', {
+            className: 'note mt-1',
+            textContent: 'Test and configure replaces the model below with the display\'s own, and the inputs with HDMI 1 and HDMI 2. Nothing is kept until you save.'
+        }),
         status
     ]));
 
@@ -328,7 +333,7 @@ function renderDisplay(display, index) {
     body.append(element('details', { className: 'mb-2' }, [
         element('summary', { textContent: 'Advanced' }),
         element('div', { className: 'row mt-2' }, [
-            field(display, 'model', 'Model', { width: 'col-sm-4', note: 'Shown in HomeKit. Filled in by the test.' }),
+            field(display, 'model', 'Model', { width: 'col-sm-4', note: 'Shown in HomeKit. Set by Test and configure.' }),
             field(display, 'pollInterval', 'Poll interval (seconds)', { type: 'number', width: 'col-sm-4' }),
             field(display, 'timeout', 'Response timeout (seconds)', { type: 'number', width: 'col-sm-4' })
         ])
@@ -370,7 +375,9 @@ function render() {
 
 // --- Testing (read-only) ---
 
-async function testDisplay(display) {
+// configure: replace the model, and set the default inputs, instead of only
+// filling in an empty model
+async function testDisplay(display, configure = false) {
     if (!display.host.trim()) {
         display.test = { state: 'error', message: 'enter an IP address or hostname first.' };
         renderTest(display);
@@ -386,7 +393,8 @@ async function testDisplay(display) {
             pin: display.pin.trim()
         });
         display.test = { state: 'ok', result };
-        if (fillIn(display, result)) edited(display);
+        if (configure) display.inputs = DEFAULT_INPUTS.map(input => ({ ...input }));
+        if (fillIn(display, result, configure) || configure) edited(display);
     } catch (error) {
         display.test = { state: 'error', message: error.message };
     }
@@ -417,13 +425,14 @@ async function load() {
 }
 
 addDisplayButton.addEventListener('click', () => {
-    const display = fromConfig({ inputs: NEW_DISPLAY_INPUTS });
+    const display = fromConfig({ inputs: DEFAULT_INPUTS });
     displays.push(display);
     changed();
     document.getElementById(`display-${display.key}-name`)?.focus();
 });
 
-// Test the configured displays straight away (read-only), one at a time
+// Test the configured displays straight away (read-only), one at a time. This
+// keeps the model and inputs that are set.
 load().then(async loaded => {
     if (!loaded) return;
     for (const display of [...displays]) {
