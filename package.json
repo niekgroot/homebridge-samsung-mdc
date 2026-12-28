@@ -3,6 +3,7 @@
   "displayName": "Samsung MDC",
   "name": "homebridge-samsung-mdc",
   "version": "1.0.0",
+  "license": "MIT",
   "description": "Homebridge plugin for Samsung displays, controlled with Samsung MDC (Multiple Display Control)",
   "repository": {
     "type": "git",
