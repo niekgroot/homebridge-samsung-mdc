@@ -21,7 +21,7 @@ The MDC framing and command codes are the same as [python-samsung-mdc](https://p
 3. Set its inputs, as MDC cannot list the ones it has.
 4. Save, and restart Homebridge.
 5. [Add the display to the Home app](#adding-the-display-to-the-home-app).
-6. Check that it turns on again: turn it off from the Home app, wait a minute, and turn it on. If it stays off, turn on the display's **Network Standby** setting, so it answers over the network while it is off.
+6. Check that it turns on again: turn it off from the Home app, wait a minute, and turn it on. If it stays off, or shows **No Response** after a while, turn on the display's **Network Standby** setting, so it answers over the network while it is off.
 
 ### Configuration
 
@@ -66,6 +66,7 @@ In the Homebridge config, the settings are stored as:
 | `model` | as reported | Model shown in HomeKit. Set by **Test and configure**. |
 | `pollInterval` | `10` | Seconds between status polls (2–300). |
 | `timeout` | `5` | Seconds to wait for the display to connect or respond. |
+| `noResponseAfter` | `30` | Seconds the display may not answer before HomeKit shows it as No Response (0–300; 0: at the first status poll it does not answer). |
 
 Sources use the names python-samsung-mdc uses: `HDMI1`–`HDMI4`, `DISPLAY_PORT_1`–`DISPLAY_PORT_3`, `DVI`, `PC`, `HD_BASE_T`, `MAGIC_INFO`, `MEDIA_MAGIC_INFO_S`, `URL_LAUNCHER`, `WEB_BROWSER`, `WIDI_SCREEN_MIRRORING`, `INTERNAL_USB`, `PLUG_IN_MODE`, `OCM`, `IWB`, `REMOTE_WORKSPACE`, `TV_DTV`, `COMPONENT`, `AV`, `AV2`, `S_VIDEO`, `SCART1`, `BNC`. Which ones a display has depends on its model; MDC cannot list them, so only configure the ones it has. A source the display refuses is logged as an error. The platform's `name` is used as the log prefix.
 
@@ -84,7 +85,7 @@ The accessory's identity is its host, port and display ID: changing one of these
 - **Remote** keys are sent as MDC virtual remote keys: arrows, Select (Enter), Back (Return), Exit, Info, Rewind and Fast forward. MDC has separate Play and Pause keys, so Play/Pause alternates between them. Keys are sent one at a time, each after the display has replied to the previous one.
 - **View TV Settings** in the Home app opens the display's menu.
 
-The plugin polls the display's status (power, volume, mute and input in one MDC command) every `pollInterval` seconds, and soon after each change from HomeKit. Its connection is closed between commands, so other MDC clients (such as MagicInfo or `samsung-mdc`) can reach the display. A display that does not answer twice in a row is shown as off; the log notes when it stops and starts answering.
+The plugin polls the display's status (power, volume, mute and input in one MDC command) every `pollInterval` seconds, and soon after each change from HomeKit. Its connection is closed between commands, so other MDC clients (such as MagicInfo or `samsung-mdc`) can reach the display. A display that does not answer is shown as it was, and polled every 2 seconds, until it has not answered for `noResponseAfter` seconds (30 by default); then HomeKit shows it as **No Response**, the next time the Home app reads it. With Network Standby on, a display that is off still answers, so a display that does not answer is not shown as off: on Wi-Fi, gaps of a few seconds up to about 25 were seen several times a day. Any answer, to a poll or to a command, shows it again as it is. The log notes each gap and how long it lasted, outside turning on or off, when gaps are expected.
 
 ### Timing
 
@@ -113,7 +114,8 @@ The plugin's timings, and their basis:
 | Polling while turning on or off, or confirming an input | Every 2 seconds (after the 15 seconds when turning on) | The plugin's own |
 | Changes shown before a poll confirms them | Input 10 seconds after the reply, volume and mute 5 seconds | The plugin's own |
 | Between remote keys | No pause: each key is sent after the display replied to the previous one | python-samsung-mdc recommends pauses between remote keys in its scripts (3 seconds in its example). That suits scripted menu sequences, not the Remote in Control Center, which would become unusable. |
-| Status poll | Every 10 seconds (`pollInterval`); 2 seconds after one without an answer | The plugin's own |
+| Status poll | Every 10 seconds (`pollInterval`); every 2 seconds while the display does not answer, until it is shown as No Response | The plugin's own |
+| Not answering | Shown as it was for 30 seconds (`noResponseAfter`), then No Response | The plugin's own. On Wi-Fi, the display did not answer for a few seconds up to about 25, several times a day. The LG webOS plugin (`homebridge-lgwebos-tv`) waits 15 to 20 seconds without an answer before it shows a TV as off. |
 | Idle connection | Closed after 1 second, so other MDC clients can reach the display | The plugin's own; python-samsung-mdc keeps a connection for the commands of one run |
 
 ### Checking the connection

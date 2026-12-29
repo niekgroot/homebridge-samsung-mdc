@@ -3,7 +3,7 @@
 // display only reads from it, and fills in its model (see ../server.js).
 const PLATFORM_NAME = 'SamsungMDC';
 const DEFAULT_NAME = 'Samsung MDC'; // shown as the log prefix
-const DEFAULTS = { port: 1515, displayId: 0, pollInterval: 10, timeout: 5 };
+const DEFAULTS = { port: 1515, displayId: 0, pollInterval: 10, timeout: 5, noResponseAfter: 30 };
 // MDC cannot list a display's inputs, so every display starts with these
 const DEFAULT_INPUTS = [{ name: 'HDMI 1', source: 'HDMI1' }, { name: 'HDMI 2', source: 'HDMI2' }];
 
@@ -49,6 +49,7 @@ function fromConfig(config = {}) {
         model: text(config.model),
         pollInterval: text(config.pollInterval ?? DEFAULTS.pollInterval),
         timeout: text(config.timeout ?? DEFAULTS.timeout),
+        noResponseAfter: text(config.noResponseAfter ?? DEFAULTS.noResponseAfter),
         inputs: (Array.isArray(config.inputs) ? config.inputs : []).map(input => ({
             name: text(input?.name),
             source: text(input?.source).toUpperCase()
@@ -78,6 +79,8 @@ function toConfig(display) {
     if (pollInterval !== DEFAULTS.pollInterval) config.pollInterval = pollInterval;
     const timeout = toInteger(display.timeout, DEFAULTS.timeout);
     if (timeout !== DEFAULTS.timeout) config.timeout = timeout;
+    const noResponseAfter = toInteger(display.noResponseAfter, DEFAULTS.noResponseAfter);
+    if (noResponseAfter !== DEFAULTS.noResponseAfter) config.noResponseAfter = noResponseAfter;
 
     const inputs = display.inputs
         .filter(input => input.source)
@@ -105,6 +108,10 @@ function problems(display) {
     if (display.pollInterval.trim() && !(poll >= 2 && poll <= 300)) list.push('The poll interval must be 2 to 300 seconds.');
     const timeout = Number(display.timeout);
     if (display.timeout.trim() && !(timeout >= 1 && timeout <= 30)) list.push('The timeout must be 1 to 30 seconds.');
+    const noResponseAfter = Number(display.noResponseAfter);
+    if (display.noResponseAfter.trim() && !(Number.isInteger(noResponseAfter) && noResponseAfter >= 0 && noResponseAfter <= 300)) {
+        list.push('No Response after must be 0 to 300 seconds.');
+    }
 
     const seen = new Set();
     for (const input of display.inputs) {
@@ -335,7 +342,11 @@ function renderDisplay(display, index) {
         element('div', { className: 'row mt-2' }, [
             field(display, 'model', 'Model', { width: 'col-sm-4', note: 'Shown in HomeKit. Set by Test and configure.' }),
             field(display, 'pollInterval', 'Poll interval (seconds)', { type: 'number', width: 'col-sm-4' }),
-            field(display, 'timeout', 'Response timeout (seconds)', { type: 'number', width: 'col-sm-4' })
+            field(display, 'timeout', 'Response timeout (seconds)', { type: 'number', width: 'col-sm-4' }),
+            field(display, 'noResponseAfter', 'No Response after not answering for (seconds)', {
+                type: 'number', width: 'col-sm-4',
+                note: 'Until then, HomeKit shows the display as it was. 0: at once.'
+            })
         ])
     ]));
 

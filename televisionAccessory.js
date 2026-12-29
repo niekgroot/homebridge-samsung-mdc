@@ -21,9 +21,12 @@ const HOLD_MS = { input: 10000, volume: 5000, mute: 5000 };
 const POWER_CONFIRM_MS = { on: 60000, off: 30000 };
 // How often the display is polled while it is turning on or off
 const POWER_POLL_MS = 2000;
-// Polls in a row that must fail before a display is shown as off, so that one
-// lost reply does not trigger automations
-const POLL_FAILURES = 2;
+// A display that does not answer is shown as before, and polled every
+// POWER_POLL_MS, until it has not answered for this long (noResponseAfter);
+// then HomeKit shows No Response. A display on Wi-Fi was seen not answering for
+// a few seconds up to about 25, several times a day. With Network Standby on, a
+// display that is off still answers, so not answering is not a sign of off.
+const NO_RESPONSE_AFTER_S = 30;
 // After power on, nothing is sent to the display for this long, and the
 // connection is opened anew, as python-samsung-mdc's example does (power on,
 // close, wait 15 seconds). The display restarts its network connection while
@@ -62,10 +65,13 @@ class SamsungTelevision {
             log: this.log
         });
         this.pollInterval = Math.max(2, config.pollInterval || 10) * 1000;
+        const noResponseAfter = Number(config.noResponseAfter ?? NO_RESPONSE_AFTER_S);
+        this.noResponseAfter = (Number.isFinite(noResponseAfter) ? Math.min(300, Math.max(0, noResponseAfter)) : NO_RESPONSE_AFTER_S) * 1000;
 
         // What the display last reported; known once it has answered once
         this.state = { known: false, reachable: undefined, power: false, volume: null, mute: null, input: null };
-        this.failures = 0; // polls in a row without a status
+        this.silentSince = undefined; // when the display stopped answering
+        this.noResponse = false; // shown in HomeKit as No Response
         this.hold = {};
         this.powerTarget = undefined; // { on, since, until } while turning on or off from HomeKit
         this.inputTarget = undefined; // { source, name, since, until } for an input not replied to in time
@@ -97,11 +103,11 @@ class SamsungTelevision {
         this.tv.setCharacteristic(C.SleepDiscoveryMode, C.SleepDiscoveryMode.ALWAYS_DISCOVERABLE);
 
         this.tv.getCharacteristic(C.Active)
-            .onGet(() => this.state.power ? C.Active.ACTIVE : C.Active.INACTIVE)
+            .onGet(() => this.responding(() => this.state.power ? C.Active.ACTIVE : C.Active.INACTIVE))
             .onSet(value => this.setPower(value === C.Active.ACTIVE));
 
         this.tv.getCharacteristic(C.ActiveIdentifier)
-            .onGet(() => this.activeIdentifier())
+            .onGet(() => this.responding(() => this.activeIdentifier()))
             .onSet(value => this.selectInput(value));
 
         this.tv.getCharacteristic(C.RemoteKey)
@@ -116,10 +122,10 @@ class SamsungTelevision {
             .setCharacteristic(C.Active, C.Active.ACTIVE)
             .setCharacteristic(C.VolumeControlType, C.VolumeControlType.ABSOLUTE);
         this.speaker.getCharacteristic(C.Mute)
-            .onGet(() => Boolean(this.state.mute))
+            .onGet(() => this.responding(() => Boolean(this.state.mute)))
             .onSet(value => this.setMute(value));
         this.speaker.getCharacteristic(C.Volume)
-            .onGet(() => this.state.volume ?? 0)
+            .onGet(() => this.responding(() => this.state.volume ?? 0))
             .onSet(value => this.setVolume(value));
         // The volume buttons of the Remote in Control Center
         this.speaker.getCharacteristic(C.VolumeSelector)
@@ -208,33 +214,34 @@ class SamsungTelevision {
         let next = this.pollInterval;
         try {
             const status = await this.mdc.getStatus();
-            if (this.state.reachable !== true) {
+            if (!this.answered() && this.state.reachable !== true) {
                 this.log.info(`${this.label}: connected to ${this.config.host}`);
             }
-            this.failures = 0;
             this.state.reachable = true;
             this.state.known = true;
             this.apply(status);
             if (!this.informationRead) this.readInformation();
         } catch (error) {
-            this.failures++;
+            const now = Date.now();
+            this.silentSince ??= now;
             if (this.powerPending()) {
                 // Expected while the display turns on or off: keep showing the
                 // power set from HomeKit
                 this.log.debug(`${this.label}: no status while turning ${this.powerTarget.on ? 'on' : 'off'} (${error.message})`);
-            } else if (this.failures < POLL_FAILURES) {
+            } else if (now - this.silentSince < this.noResponseAfter) {
+                // Keep showing the last state: most gaps are short
                 this.log.debug(`${this.label}: no status (${error.message}), trying again`);
                 next = POWER_POLL_MS;
             } else {
                 this.powerTimedOut();
-                // A display that is off without Network Standby does not answer
-                // at all, so an unreachable display is shown as off.
-                if (this.state.reachable !== false) {
-                    this.log.warn(`${this.label}: no status from ${this.config.host} (${error.message}), shown as off`);
-                }
                 this.state.reachable = false;
-                this.state.power = false;
-                this.update();
+                if (!this.noResponse) {
+                    this.noResponse = true;
+                    const seconds = Math.round((now - this.silentSince) / 1000);
+                    this.log.warn(`${this.label}: no answer from ${this.config.host}${seconds ? ` for ${seconds} seconds` : ''} ` +
+                        `(${error.message}); HomeKit shows No Response`);
+                    this.showNoResponse();
+                }
             }
         }
         if (!this.stopped) {
@@ -349,6 +356,39 @@ class SamsungTelevision {
         return true;
     }
 
+    // The display answered (a status or a command): end a gap, and log it
+    // unless it was expected while turning on or off. Returns whether a gap ended.
+    answered() {
+        if (this.silentSince === undefined) return false;
+        const seconds = Math.round((Date.now() - this.silentSince) / 1000);
+        if (this.noResponse) {
+            this.log.info(`${this.label}: answering again, after ${seconds} seconds without an answer`);
+        } else if (!this.powerTarget) {
+            this.log.info(`${this.label}: did not answer for ${seconds} seconds`);
+        }
+        this.silentSince = undefined;
+        this.noResponse = false;
+        this.state.reachable = true;
+        return true;
+    }
+
+    // A value for HomeKit, or No Response while the display does not answer
+    responding(value) {
+        if (!this.noResponse) return value();
+        const { HapStatusError, HAPStatus } = this.platform.api.hap;
+        throw new HapStatusError(HAPStatus.SERVICE_COMMUNICATION_FAILURE);
+    }
+
+    showNoResponse() {
+        const C = this.Characteristic;
+        const { HapStatusError, HAPStatus } = this.platform.api.hap;
+        const error = new HapStatusError(HAPStatus.SERVICE_COMMUNICATION_FAILURE);
+        this.tv.updateCharacteristic(C.Active, error);
+        this.tv.updateCharacteristic(C.ActiveIdentifier, error);
+        this.speaker.updateCharacteristic(C.Volume, error);
+        this.speaker.updateCharacteristic(C.Mute, error);
+    }
+
     update() {
         const C = this.Characteristic;
         this.tv.updateCharacteristic(C.Active, this.state.power ? C.Active.ACTIVE : C.Active.INACTIVE);
@@ -382,7 +422,9 @@ class SamsungTelevision {
     // Run a command; a failure is logged and shown in HomeKit as no response
     async command(description, action) {
         try {
-            return await action();
+            const result = await action();
+            if (this.answered()) this.update();
+            return result;
         } catch (error) {
             this.log.error(`${this.label}: ${description} failed: ${error.message}`);
             const { HapStatusError, HAPStatus } = this.platform.api.hap;
@@ -536,6 +578,7 @@ class SamsungTelevision {
                 this.inputTarget = undefined;
             }
             this.held('input', source);
+            this.answered();
             this.update();
             return true;
         } catch (error) {

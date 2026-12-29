@@ -71,6 +71,14 @@
               "minimum": 1,
               "maximum": 30
             },
+            "noResponseAfter": {
+              "title": "No Response after not answering for (seconds)",
+              "type": "integer",
+              "default": 30,
+              "minimum": 0,
+              "maximum": 300,
+              "description": "Until then, HomeKit shows the display as it was, as most gaps are short. 0: at the first status poll it does not answer."
+            },
             "inputs": {
               "title": "Inputs",
               "type": "array",
@@ -303,7 +311,8 @@
           "items": [
             "displays[].model",
             "displays[].pollInterval",
-            "displays[].timeout"
+            "displays[].timeout",
+            "displays[].noResponseAfter"
           ]
         }
       ]
