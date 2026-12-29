@@ -148,6 +148,9 @@ class SamsungTelevision {
                 });
             this.tv.addLinkedService(service);
         }
+        // Without this, the Home app lists the inputs in no particular order
+        this.tv.setCharacteristic(C.DisplayOrder,
+            this.platform.api.hap.encode(1, this.inputs.map(input => input.source)).toString('base64'));
     }
 
     // The inputs from the configuration, by MDC source code; the defaults if
