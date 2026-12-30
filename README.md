@@ -27,10 +27,10 @@ The MDC framing and command codes are the same as [python-samsung-mdc](https://p
 
 Configure the plugin in the Homebridge Config UI. Its settings page has a card per display, with:
 
-- **Name**, **IP address or hostname**, **MDC port**, **Display ID** and **Secured Protocol PIN**.
+- **Name**, **IP address or hostname**, **Display ID** and **Secured Protocol PIN**.
 - **Test and configure**, which reads the display's status, model, serial number and software version, and shows them or the error. It then sets the model to what the display reports and the inputs to HDMI 1 and HDMI 2, **replacing your own changes to them**: use it for the first setup, or to start again. If the test fails, nothing is replaced. It never turns the display on or changes it. The page also tests each display when it opens; that only fills in an empty model.
 - **Inputs**: a name and a source each, in the order HomeKit shows them. After a test, an input the display is on that is not listed yet can be added with one click.
-- **Advanced**: model, poll interval and response timeout.
+- **Advanced**: model, port, poll interval, response timeout, and how long the display may go without answering before HomeKit shows No Response.
 
 Notes below a display say what is wrong with it, such as a missing address, an invalid PIN, or a source chosen twice. A display without a name or address is not saved. Save with the settings window's Save button, then restart Homebridge for the plugin to use the changes. The page sets the platform's `name` (the log prefix) to `Samsung MDC` when it creates the platform entry.
 

@@ -32,11 +32,12 @@
               "format": "hostname"
             },
             "port": {
-              "title": "MDC port",
+              "title": "Port",
               "type": "integer",
               "default": 1515,
               "minimum": 1,
-              "maximum": 65535
+              "maximum": 65535,
+              "description": "MDC, normally 1515."
             },
             "displayId": {
               "title": "Display ID",
@@ -58,7 +59,7 @@
               "description": "Shown in HomeKit. Set by Test and configure."
             },
             "pollInterval": {
-              "title": "Status poll interval (seconds)",
+              "title": "Poll interval (seconds)",
               "type": "integer",
               "default": 10,
               "minimum": 2,
@@ -283,7 +284,6 @@
           "type": "flex",
           "flex-flow": "row wrap",
           "items": [
-            "displays[].port",
             "displays[].displayId",
             "displays[].pin"
           ]
@@ -310,6 +310,7 @@
           "expandable": true,
           "items": [
             "displays[].model",
+            "displays[].port",
             "displays[].pollInterval",
             "displays[].timeout",
             "displays[].noResponseAfter"

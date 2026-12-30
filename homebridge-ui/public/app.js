@@ -328,9 +328,8 @@ function renderDisplay(display, index) {
     ]));
 
     body.append(element('div', { className: 'row' }, [
-        field(display, 'port', 'MDC port', { type: 'number', width: 'col-sm-4' }),
-        field(display, 'displayId', 'Display ID', { type: 'number', width: 'col-sm-4', note: 'As set on the display, often 0 or 1.' }),
-        field(display, 'pin', 'Secured Protocol PIN', { width: 'col-sm-4', note: 'Only if the Secured Protocol is on.' })
+        field(display, 'displayId', 'Display ID', { type: 'number', width: 'col-sm-6', note: 'As set on the display, often 0 or 1.' }),
+        field(display, 'pin', 'Secured Protocol PIN', { width: 'col-sm-6', note: 'Only if the Secured Protocol is on.' })
     ]));
 
     const inputs = element('div', {}, [renderInputs(display)]);
@@ -341,6 +340,7 @@ function renderDisplay(display, index) {
         element('summary', { textContent: 'Advanced' }),
         element('div', { className: 'row mt-2' }, [
             field(display, 'model', 'Model', { width: 'col-sm-4', note: 'Shown in HomeKit. Set by Test and configure.' }),
+            field(display, 'port', 'Port', { type: 'number', width: 'col-sm-4', note: 'MDC, normally 1515.' }),
             field(display, 'pollInterval', 'Poll interval (seconds)', { type: 'number', width: 'col-sm-4' }),
             field(display, 'timeout', 'Response timeout (seconds)', { type: 'number', width: 'col-sm-4' }),
             field(display, 'noResponseAfter', 'No Response after not answering for (seconds)', {
